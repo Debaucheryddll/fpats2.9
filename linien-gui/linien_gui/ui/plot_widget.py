@@ -26,6 +26,11 @@ from linien_common.common import (
     check_plot_data,
 )
 from linien_gui.config import DEFAULT_PLOT_RATE_LIMIT, N_COLORS, Color
+from linien_gui.power_display import (
+    INVALID_POWER,
+    scale_power_for_curve,
+    scale_power_for_display,
+)
 from linien_gui.utils import get_linien_app_instance
 from PyQt5 import QtGui, QtWidgets
 from PyQt5.QtCore import pyqtSignal
@@ -45,8 +50,6 @@ pg.setConfigOptions(
 V = 8192
 FAST_IIR_SHIFT = 11
 
-# pyqt signals enforce type, so...
-INVALID_POWER = -1000
 TARGET_RENDER_FPS = 100
 
 class TimeXAxis(pg.AxisItem):
@@ -417,7 +420,7 @@ class PlotWidget(pg.PlotWidget):
                 self.demodulatedIirSignalA.setVisible(True)
                 self.demodulatedIirSignalA.setData(
                     list(range(len(power_a_series))),
-                    power_a_series / power_scale,
+                    scale_power_for_curve(power_a_series, "a") / power_scale,
                 )
                 self.last_plot_data.append(power_a_series)
             else:
@@ -435,7 +438,7 @@ class PlotWidget(pg.PlotWidget):
                 self.demodulatedIirSignalB.setVisible(True)
                 self.demodulatedIirSignalB.setData(
                     list(range(len(power_b_series))),
-                    power_b_series / power_scale,
+                    scale_power_for_curve(power_b_series, "b") / power_scale,
                 )
                 self.last_plot_data.append(power_b_series)
             else:
@@ -461,10 +464,16 @@ class PlotWidget(pg.PlotWidget):
             else:
                 self.controlSignal.setVisible(False)
             if power_signal_a is not None or power_signal_b is not None:
-                self.signal_power1.emit(_emit_power(power_signal_a))
-                self.signal_power2.emit(_emit_power(power_signal_b))
+                self.signal_power1.emit(
+                    scale_power_for_display(_emit_power(power_signal_a), "a")
+                )
+                self.signal_power2.emit(
+                    scale_power_for_display(_emit_power(power_signal_b), "b")
+                )
             elif power_signal is not None:
-                self.signal_power1.emit(_emit_power(power_signal))
+                self.signal_power1.emit(
+                    scale_power_for_display(_emit_power(power_signal), "a")
+                )
                 self.signal_power2.emit(INVALID_POWER)
             else:
                 self.signal_power1.emit(INVALID_POWER)

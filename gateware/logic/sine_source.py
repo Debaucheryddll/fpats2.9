@@ -17,7 +17,7 @@
 
 from math import pi, sin
 
-from migen import Array, Constant, Module, Signal,If
+from migen import Array, Constant, Module, Signal
 from misoc.interconnect.csr import AutoCSR, CSRStorage
 
 class SineSource(Module, AutoCSR):
@@ -62,55 +62,91 @@ class SineSource(Module, AutoCSR):
         am_phase = Signal(phase_bits)
         index = Signal(lut_bits)
         am_index = Signal(lut_bits)
-        base = Signal((width, True))
-        am_base = Signal((width, True))
-        am_amplitude_signed = Signal((width, True))
-        product = Signal((width * 2 + 1, True))
-        am_product = Signal((width * 2 + 2, True))
-        pid_product = Signal((width * 2, True))
-        pid_scaled = Signal((width, True))
-        am_scaled = Signal((width, True))
-        scaled = Signal((width, True))
-        amplitude_signed = Signal((width + 1, True))
-        am_mod_depth_raw = Signal((width + 2, True))
-        am_mod_depth = Signal((width + 2, True))
-        envelope = Signal((width + 1, True))
+
+        base_s1 = Signal((width, True))
+        base_s2 = Signal((width, True))
+        base_s3 = Signal((width, True))
+        base_s4 = Signal((width, True))
+        base_s5 = Signal((width, True))
+        am_base_s1 = Signal((width, True))
+        am_base_s2 = Signal((width, True))
+        am_base_s3 = Signal((width, True))
+
+        amplitude_s1 = Signal((width + 1, True))
+        amplitude_s2 = Signal((width + 1, True))
+        amplitude_s3 = Signal((width + 1, True))
+        amplitude_s4 = Signal((width + 1, True))
+        am_amplitude_s1 = Signal((width, True))
+        am_amplitude_s2 = Signal((width, True))
+        pid_input_s1 = Signal((width, True))
+        pid_amplitude_s1 = Signal((width, True))
+
+        pid_product_s2 = Signal((width * 2, True))
+        pid_scaled_s3 = Signal((width, True))
+        am_mod_depth_s3 = Signal((width + 2, True))
+        am_product_s4 = Signal((width * 2 + 2, True))
+        am_scaled_s5 = Signal((width, True))
+        envelope_s5 = Signal((width + 1, True))
+        product_s6 = Signal((width * 2 + 1, True))
 
         if use_am_modulation:
             self.sync += [
                 phase.eq(phase + self.phase_inc.storage),
                 am_phase.eq(am_phase + self.am_phase_inc.storage),
+                base_s1.eq(lut[index]),
+                am_base_s1.eq(lut[am_index]),
+                amplitude_s1.eq(self.amplitude.storage),
+                am_amplitude_s1.eq(self.am_amplitude.storage),
+                pid_input_s1.eq(self.pid_amplitude_input),
+                pid_amplitude_s1.eq(self.pid_amplitude.storage),
+
+                base_s2.eq(base_s1),
+                am_base_s2.eq(am_base_s1),
+                amplitude_s2.eq(amplitude_s1),
+                am_amplitude_s2.eq(am_amplitude_s1),
+                pid_product_s2.eq(pid_input_s1 * pid_amplitude_s1),
+
+                base_s3.eq(base_s2),
+                amplitude_s3.eq(amplitude_s2),
+                am_base_s3.eq(am_base_s2),
+                pid_scaled_s3.eq(pid_product_s2 >> (width - 1)),
+                am_mod_depth_s3.eq(am_amplitude_s2 - (pid_product_s2 >> (width - 1))),
+
+                base_s4.eq(base_s3),
+                amplitude_s4.eq(amplitude_s3),
+                am_product_s4.eq(am_base_s3 * am_mod_depth_s3),
+
+                base_s5.eq(base_s4),
+                am_scaled_s5.eq(am_product_s4 >> (width - 1)),
+                envelope_s5.eq(amplitude_s4 + (am_product_s4 >> (width - 1))),
+
+                product_s6.eq(base_s5 * envelope_s5),
+                self.output.eq(product_s6 >> (width - 1)),
             ]
             self.comb += [
                 index.eq(phase[phase_bits - lut_bits:]),
-                base.eq(lut[index]),
                 am_index.eq(am_phase[phase_bits - lut_bits:]),
-                am_base.eq(lut[am_index]),
-                am_amplitude_signed.eq(self.am_amplitude.storage),
-                pid_product.eq(self.pid_amplitude_input * self.pid_amplitude.storage),
-                pid_scaled.eq(pid_product >> (width - 1)),
-                am_mod_depth_raw.eq(am_amplitude_signed - pid_scaled),
-                am_mod_depth.eq(am_mod_depth_raw),
-                am_product.eq(am_base * am_mod_depth),
-                am_scaled.eq(am_product >> (width - 1)),
-                amplitude_signed.eq(self.amplitude.storage),
-                envelope.eq(amplitude_signed + am_scaled),
-                product.eq(base * envelope),
-                scaled.eq(product >> (width - 1)),
-                self.output.eq(scaled),
             ]
         else:
             self.sync += [
                 phase.eq(phase + self.phase_inc.storage),
+                base_s1.eq(lut[index]),
+                amplitude_s1.eq(self.amplitude.storage),
+                pid_input_s1.eq(self.pid_amplitude_input),
+                pid_amplitude_s1.eq(self.pid_amplitude.storage),
+
+                base_s2.eq(base_s1),
+                amplitude_s2.eq(amplitude_s1),
+                pid_product_s2.eq(pid_input_s1 * pid_amplitude_s1),
+
+                base_s3.eq(base_s2),
+                amplitude_s3.eq(amplitude_s2),
+                pid_scaled_s3.eq(pid_product_s2 >> (width - 1)),
+                envelope_s5.eq(amplitude_s2 + (pid_product_s2 >> (width - 1))),
+
+                product_s6.eq(base_s3 * envelope_s5),
+                self.output.eq(product_s6 >> (width - 1)),
             ]
             self.comb += [
                 index.eq(phase[phase_bits - lut_bits:]),
-                base.eq(lut[index]),
-                pid_product.eq(self.pid_amplitude_input * self.pid_amplitude.storage),
-                pid_scaled.eq(pid_product >> (width - 1)),
-                amplitude_signed.eq(self.amplitude.storage),
-                envelope.eq(amplitude_signed + pid_scaled),
-                product.eq(base * envelope),
-                scaled.eq(product >> (width - 1)),
-                self.output.eq(scaled),
             ]

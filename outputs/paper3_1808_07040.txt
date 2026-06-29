@@ -1,0 +1,1869 @@
+Femtosecond Optical Two-Way Time-Frequency Transfer in the Presence of Motion
+运动状态下的飞秒光双向时间频率传递
+Laura C. Sinclair, Hugo Bergeron, William C. Swann, Isaac Khader, Kevin C. Cossel, Michael
+劳拉·C·辛克莱、雨果·伯杰龙、威廉·C·斯旺、艾萨克·卡德、凯文·C·科塞尔、迈克尔
+Cermak, Nathan R. Newbury, and Jean-Daniel Deschênes
+切尔马克、内森·R·纽伯里和让 -丹尼尔·德谢内斯
+1 National Institute of Standards and Technology,325 Broadway, Boulder, Colorado 80305
+1美国国家标准与技术研究院，百老汇大街 325号，博尔德，科罗拉多州 80305
+2 Université Laval,2325 Rue de l’Université, Québec, QC, G1V0A6, Canada
+2拉瓦尔大学，大学路 2325号，魁北克省，魁北克市，G1V 0A6，加拿大
+Platform motion poses significant challenges to high-precision optical time and frequency transfer. We
+give a detailed description of these challenges and their solutions in comb-based optical two-way time and
+frequency transfer (O-TWTFT). Specifically, we discuss the breakdown in reciprocity due to relativity and due
+to asynchronous sampling, the impact of optical and electrical dispersion, and velocity-dependent transceiver
+calibration. We present a detailed derivation of the equations governing comb-based O-TWTFT in the pres-
+ence of motion. We describe the implementation of real-time signal processing algorithms based on these
+equations and demonstrate active synchronization of two sites over turbulent air paths to below a femtosec-
+ond timedeviation despite effective velocities of±25 m/s , which is themaximumachievablewith our physical
+setup. With the implementation of the time transfer equation derived here, we find no velocity-dependent
+bias between the synchronized clocks to within at two-sigma statistical uncertainty of 330 attoseconds.
+平台运动会给高精度光时间和频率传递带来重大挑战。我们详细描述了基于梳状光的双向时间和
+频率传递 (O - TWTFT)中的这些挑战及其解决方案。具体而言，我们讨论了由于相对论和异步采
+样导致的互易性破坏、光和电色散的影响以及与速度相关的收发器校准。我们给出了在存在运动情
+况下基于梳状光的 O - TWTFT控制方程的详细推导。我们描述了基于这些方程的实时信号处理算
+法的实现，并展示了在湍流空气路径上两个站点的主动同步，时间偏差低于飞秒，尽管有效速度为
+±25 m/s，这是我们物理设置所能达到的最大值。通过这里推导的时间传递方程的实现，我们发现
+在同步时钟之间，在 330阿秒的两西格玛统计不确定性范围内，不存在与速度相关的偏差。
+Work of the U.S. Government and not subject to copyright.
+美国政府工作，不受版权保护。
+PACS numbers. 06.30.Ft Time and frequency
+物理评论分类号。06.30.Ft时间和频率
+1
+I. Introduction
+I.引言
+Frequency-comb-based optical two-way time-frequency transfer (O-TWTFT) has progressed rapidly in
+the last few years from a straightforward frequency comparison using a large lab system [1], to real-time
+synchronization with a potentially fieldable system [2], to generation of coherent microwaves at remote sites
+[3], and to operation over a strongly turbulent 12-km path [4]. Nevertheless, compared to mature, deployed
+fiber-based approaches [5-15], O-TWTFT is still at an early stage. Indeed, Refs. [1-4] all demonstrate operation
+over links with a slowly varying time-of-flight, whose fluctuations are exclusively due to turbulence orminute
+platform vibrations. . However, free-space networks will have to cope with motion between the clock sites,
+which is a complication avoided in fiber-optic networks. At motion of 30 m/s , e.g that of a car driving on
+a highway, these systems would suffer errors in the tens of picoseconds – a performance degradation of ten
+thousand ormore. Multiple velocity-dependent effects, some fundamental and some implementation specific,
+cause these errors, and must be understood and accounted for at the femtosecond level. In order to return to
+femtosecond-level synchronization despite significant motion, a new implementation of O-TFTFT is required
+where all the available information is used to address the various effects.
+基于频率梳的光双向时间频率传递 (O - TWTFT)在过去几年中取得了迅速进展，从使用大型实验室
+系统进行简单的频率比较 [1]，到使用潜在可部署系统进行实时同步 [2]，再到在远程站点产生相干
+微波 [3]，以及在 12公里强湍流路径上运行 [4]。然而，与成熟的、已部署的基于光纤的方法 [5 - 15]
+相比，O - TWTFT仍处于早期阶段。实际上，参考文献 [1 - 4]都展示了在飞行时间缓慢变化的链路
+中的操作，其波动完全是由湍流或微小的平台振动引起的。然而，自由空间网络将不得不应对时钟
+站点之间的运动，这是光纤网络中避免的一个复杂问题。例如，在 30 m/s的运动速度下，如汽车
+在高速公路上行驶的速度，这些系统将遭受数十皮秒的误差——性能下降一万倍或更多。多种与速
+度相关的效应，有些是基本的，有些是特定实现相关的，导致了这些误差，并且必须在飞秒级别上
+理解和考虑这些效应。为了在存在显著运动的情况下恢复到飞秒级同步，需要一种新的 O - TFTFT
+实现方式，其中使用所有可用信息来处理各种效应。
+Here, we derive the basic equations for comb-based O-TWTFT that compensates for motion. We present
+our hardware implementation and demonstrate femtosecond time synchronization between two clock sites.
+Since a mobile optical clock was unavailable, we introduce motion by rapidly changing the path length be-
+tween clocks. (The velocity-dependent effects are similar to a moving clock with the exception of time dila-
+tion.) We find no velocity-dependent degradation of time synchronization to within a two-sigma uncertainty
+of 330 attoseconds, correspondingly, no degradation of frequency syntonization down to 2×10−18 in fractional
+frequency uncertainty (modifiedAllan deviation). This paper is closely related to thework summarized inRef.
+[16] and serves to more closely examine the effects of motion and their solutions and analyze the possibility
+of residual bias.
+在这里，我们推导了基于梳状光的 O - TWTFT补偿运动的基本方程。我们展示了我们的硬件实现，
+并演示了两个时钟站点之间的飞秒级时间同步。由于没有可用的移动光时钟，我们通过快速改变时
+钟之间的路径长度来引入运动。(除了时间膨胀外，与速度相关的效应类似于移动时钟。)我们发现
+在 330阿秒的两西格玛不确定性范围内，时间同步不存在与速度相关的退化，相应地，在分数频率
+不确定性 (修正阿伦偏差)方面，频率同步在 2 × 10−18以下也没有退化。本文与参考文献 [16]中总
+结的工作密切相关，旨在更深入地研究运动的影响及其解决方案，并分析残留偏差的可能性。
+2
+The paper is organized as follows. Section II provides an overview of the comb-based O-TWTFT setup.
+Section III begins with an overview of velocity-dependent effects on clock synchronization before deriving
+the complete set of equations to compute the clock offset between the sites without systematic error in the
+presence ofmotion. Section IV describes the hardware implementation. SectionV presents results. SectionVI
+discusses scaling to higher velocities than those achievablewith our experimental testbeds, and finally Section
+VII concludes. We consider here only the effects of closing velocity between the two sites. There are potential
+turbulence-related systematics due to transverse velocity between the two sites, but these are expected to be
+minimal [17,18] as borne out by a recent experiment [19].
+本文结构如下。第二节提供了基于梳状光的 O - TWTFT设置的概述。第三节首先概述了与速度相
+关的对时钟同步的影响，然后推导了在存在运动时计算站点之间时钟偏移而无系统误差的完整方程
+组。第四节描述了硬件实现。第五节展示了结果。第六节讨论了扩展到比我们实验测试平台所能达
+到的更高速度的情况，最后第七节给出结论。我们在这里只考虑两个站点之间的接近速度的影响。
+由于两个站点之间的横向速度存在与湍流相关的潜在系统误差，但正如最近的一个实验 [19]所证
+明的，这些误差预计是最小的 [17,18]。
+II. Overview of the experimental setup and comb-based O-TWTFT
+II.实验设置和基于梳状光的 O - TWTFT概述
+Our goal is to compare the time (and therefore frequency) between two remote clocks, located at site A
+and B. Furthermore, we implement that time comparison in real-time such that the results can be used to
+actively synchronize, or phase lock, the clock at site B to the one at site A. This paper discusses the full system
+required for such time synchronization between clocks in the presence ofmotion. It is worth emphasizing that
+a frequency comparison between sites is considerably simpler andmay be sufficient for some applications. Its
+implementation represents a subset of the system described here.
+我们的目标是比较位于 A地和 B地的两个远程时钟之间的时间 (以及因此的频率)。此外，我们实
+时进行该时间比较，以便结果可用于主动同步或锁相 B地的时钟与 A地的时钟。本文讨论了在存
+在运动的情况下时钟之间进行这种时间同步所需的完整系统。值得强调的是，站点之间的频率比较
+要简单得多，并且对于某些应用可能就足够了。其实现是这里描述的系统的一个子集。
+In order to verify that we have achieved synchronization at the femtosecond-level in time (and 10−18 in
+fractional frequency), weuse a folded link as in previouswork to allow for a direct out-of-loop time comparison
+between sites [2]. We emphasize that all communication and timing signals associated with the O-TWTFT
+traverse only the long free-space link.
+为了验证我们在时间上已实现飞秒级同步 (以及在分数频率上实现 10−18同步)，我们如先前工作那
+样使用折叠链路，以便在站点之间进行直接的环外时间比较 [2]。我们强调，与 O - TWTFT相关的
+所有通信和定时信号仅穿越长的自由空间链路。
+3
+Figure 1: Experimental setup to evaluate comb-basedO-TWTFTwithmotion. (a) Amulti-passedmoving
+retroreflector is located adjacent to clock B to simulate clock B motion with effective closing velocity, V. (b) A
+quadcopter-mounted-retroreflector is flown approximately equidistant from sites A and B.
+图 1:用于评估基于梳状光的带运动的O - TWTFT的实验装置。(a)一个多程移动后向反射器位于时
+钟 B附近，以有效闭合速度 V模拟时钟 B的运动。(b)一个安装在四轴飞行器上的后向反射器在离
+A地和 B地大致等距的位置飞行。
+Figure 1 illustrates the two configurations used here to implement and test O-TWTFT with a rapidly
+changing path length between Sites A and B. We insert a moving retroreflector in the path either mounted
+on a traveling rail or on a quadcopter. The latter geometry mimics that expected for an intermediate passive
+air-borne platform connecting two fixed sites, except for motion transverse to the link. (In separate work, we
+find the effect of this transverse motion should be observable but is still below a few femtoseconds [17-19].)
+图 1说明了这里用于实现和测试O - TWTFT的两种配置，A地和 B地之间的路径长度快速变化。我
+们在路径中插入一个移动后向反射器，它要么安装在行进的轨道上，要么安装在四轴飞行器上。后
+一种几何结构模拟了连接两个固定站点的中间无源机载平台的预期情况，但不包括横向于链路的
+运动。(在另一项工作中，我们发现这种横向运动的影响应该是可观察到的，但仍低于几飞秒 [17 -
+19]。)
+The basic configuration of the comb-based O-TWTFT is shown in Fig. 2 and follows Ref. [2,3,20]. At
+each site, there is a clock (Fig. 2a), an optical transceiver for the comb-based timing, an optical transceiver
+for the coherent optical communication channel, and a real-time digital signal processing system comprised
+of a field programmable gate array (FPGA) and digital signal processor (DSP) platform. As shown in Fig.
+2a and as in Ref. [2], we construct our clock by phase-locking a frequency comb with repetition frequency,
+fr ∼ 200MHz , to an ∼ 195 − THz optical oscillator. The time is then defined by the arrival of the labelled
+comb pulses at a given reference plane. Here, we define site A as the master site and site B as the remote site,
+at which we apply feedback to synchronize it to the master site.
+4
+基于梳状光的 O - TWTFT 的基本配置如图 2 所示，并遵循参考文献 [2,3,20]。在每个站点，有一
+个时钟 (图 2a)、一个用于基于梳状光定时的光收发器、一个用于相干光通信信道的光收发器，以
+及一个由现场可编程门阵列 (FPGA)和数字信号处理器 (DSP)平台组成的实时数字信号处理系统。
+如图 2a所示且如参考文献 [2]中那样，我们通过将重复频率为 fr ∼ 200MHz的频率梳锁相到一个
+∼ 195 − THz光振荡器来构建我们的时钟。然后时间由标记的梳状脉冲到达给定参考平面来定义。
+这里，我们将 A地定义为主站点，B地定义为远程站点，在远程站点我们应用反馈将其同步到主站
+点。
+Figure 2: (a) Definition of the ”clock” or timescale at each site. A self-referenced frequency comb is
+phase-locked to a cavity-stabilized laser at 𝑣cw ∼ 195THz . The comb produces a phase coherent pulse train
+with repetition period, 1/fr ∼ 5 ns and femtosecond pulse-to-pulse timing jitter. A digital signal processor
+enables the labelling of each pulse, corresponding to the ”ticks” of the clock. (b) Basic comb-based O-TWTFT
+configuration, as described in the text. PM: phase modulator
+图 2:(a)每个站点的“时钟”或时间尺度的定义。一个自参考频率梳被锁相到频率为 𝑣cw ∼ 195THz
+的腔稳定激光器。该梳产生具有重复周期 1/fr ∼ 5 ns和飞秒级脉冲到脉冲定时抖动 (脉冲间定时抖
+动)的相位相干脉冲序列。一个数字信号处理器为每个脉冲进行标记，对应于时钟的“滴答”。(b)
+如文中所述的基于梳状光的 O - TWTFT的基本配置。PM:相位调制器
+As shown in Figure 2, at each site A and B we place a ”clock” comb, A and B respectively, that form the
+time base. To accomplish the time-transfer, we also introduce a transfer comb X at site A with a repetition
+frequency offset by Δfr ∼ 2kHz . Timing information is then exchanged between sites via the two-way ex-
+change of light from this comb X and comb B. We achieve femtosecond-level detection of the arrival times of
+the transmitted pulses versus the local comb at each site through linear optical sampling [2,21], or, in other
+words, by measuring the heterodyne signal between (i) the incoming remote comb B and transfer comb X at
+5
+the master site A, and (ii) the incoming transfer comb X and remote comb B at the remote site B. In addition,
+we measure (iii) the heterodyne signal between the master comb A and transfer comb X at the master site
+A to establish their relative timing. When combined, these three heterodyne comb signals provide relative
+time information between the two sites at the femtosecond level, if properly interpreted, but suffer from an
+ambiguity of ∼ 5 ns (the separation of the comb pulses).
+如图 2所示，在 A和 B两个站点，我们分别放置了一个“时钟”梳状信号，即 A梳和 B梳，它们
+构成了时基。为了实现时间传递，我们还在站点 A引入了一个重复频率偏移了 Δfr ∼ 2kHz的传递
+梳 X。然后，通过该梳 X和梳 B之间的光的双向交换，在站点之间交换定时信息。我们通过线性光
+学采样 [2,21]，或者换句话说，通过测量 (i)主站点 A处入射的远程梳 B和传递梳 X之间的外差信
+号，以及 (ii)远程站点 B处入射的传递梳 X和远程梳 B之间的外差信号，实现了对每个站点处传输
+脉冲相对于本地梳的到达时间的飞秒级检测。此外，我们测量 (iii)主站点 A处主梳 A和传递梳 X
+之间的外差信号，以确定它们的相对定时。如果正确解释，这三个外差梳状信号组合起来可在飞秒
+级别提供两个站点之间的相对时间信息，但存在 ∼ 5 ns (梳状脉冲的间隔)的模糊性。
+To remove this ambiguity, we operate an optical-communication-based TWTFT in parallel. We estab-
+lish a coherent, single-mode optical communication link between sites by wavelength multiplexing a phase-
+modulated cw laser with the comb light and transmitting it via the same freespace optical terminal. This
+optical communication channel operates at 10 Mbps with Manchester coding and is described in detail in
+Ref. [22]. It serves two purposes. First, we use it to implement a communication-based TWTFT that pro-
+vides the ”coarse” time offset between sites with < 100 ps precision, which is more than sufficient to remove
+the 5-ns ambiguity from the heterodyne comb signals. Second, we use it to transmit the timing information
+recorded at the master site A to site B.
+为了消除这种模糊性，我们并行运行基于光通信的双向时间频率传递 (TWTFT)。我们通过将相位
+调制的连续波激光器与梳状光进行波长复用，并通过同一自由空间光终端进行传输，在站点之间建
+立了一个相干的单模光通信链路。该光通信信道采用曼彻斯特编码，工作速率为 10 Mbps，在参考
+文献 [22]中有详细描述。它有两个作用。首先，我们用它来实现基于通信的 TWTFT，该 TWTFT
+可提供站点之间精度为 < 100 ps的“粗略”时间偏移，这足以消除外差梳状信号中的 5 ns模糊性。
+其次，我们用它将在主站点 A记录的定时信息传输到站点 B。
+Once the timing data are collected at the remote site B , which occurs every 1/Δfr ∼ 0.5 ms , the data are
+processed in a digital signal processor, that implements the equations derived in the next section to compute
+the clock offset. When actively synchronized, this clock offset is fed into a Kalman-filter whose output feeds
+a proportional integral controller to adjust the timing of the comb B pulse train (i.e. the clock at site B) for
+zero clock offset.
+一旦在远程站点 B (每 1/Δfr ∼ 0.5 ms发生一次)收集到定时数据，数据就会在数字信号处理器中进
+行处理，该处理器实现下一节推导的方程来计算时钟偏移。在主动同步时，该时钟偏移会被输入到
+卡尔曼滤波器中，其输出会馈入一个比例积分控制器，以调整梳 B脉冲序列 (即站点 B处的时钟)的
+定时，使其时钟偏移为零。
+We note that, for an experiment that requires only frequency comparison in post processing, much
+of this hardware is not required including: comb X, the coherent communication channel and associated
+communication-based OTWTF, the real-time digital signal processor, and the extensive transceiver calibra-
+tion. In that case, it is sufficient to simply exchange pulses from two offset combs, record their heterodyne
+6
+signals, and process them offline. In implementing comb-based O-TWTFT, it is therefore critical to identify
+the requirements of the overall system in terms of frequency or time and thus the minimum required setup.
+我们注意到，对于一个只需要在后期处理中进行频率比较的实验，许多这种硬件是不需要的，包括:
+梳 X、相干通信信道和相关的基于通信的光双向时间频率传递 (OTWTF)、实时数字信号处理器以
+及广泛的收发器校准。在那种情况下，简单地交换来自两个偏移梳状信号的脉冲，记录它们的外差
+信号，并进行离线处理就足够了。因此，在实现基于梳状信号的光双向时间频率传递 (O-TWTFT)
+时，根据频率或时间确定整个系统的要求以及因此所需的最小设置至关重要。
+III. Derivation of the Timing Equations with Motion
+III.带有运动的定时方程的推导
+In this section, we first discuss two-way time transfer in terms of the exchange of a pair of directly-detected
+pulses for several reasons. First, it is a useful starting point for the more complex actual system. Second, the
+communication-based O-TWTFT follows this basic prescription fairly closely. Third, it is relatively straight-
+forward to understand the five basic velocity-dependent effects in this standard picture before addressing them
+in the context of comb-based O-TWTFT.
+在本节中，我们首先从一对直接检测到的脉冲的交换角度讨论双向时间传递，原因有几个。首先，
+它是更复杂的实际系统的一个有用起点。其次，基于通信的光双向时间频率传递 (O-TWTFT)相当
+紧密地遵循这个基本规定。第三，在基于梳状信号的光双向时间频率传递 (O-TWTFT)的背景下讨
+论这五个基本的与速度相关的效应之前，在这个标准图景中理解它们相对比较直接。
+III.A Overview of Main Velocity-Dependent Effects
+III.A主要与速度相关的效应概述
+First, consider the two-way exchange of an optical pulse pair between two fixed sites. In the simplest
+picture, we measure the departure time, TAA , of the pulse from site A against the site A timebase and the
+arrival time, TAB , of the same pulse at site B against the site B timebase. It must be that TAB = TAA + TA→B −
+ΔtAB , where ΔtAB is the slowly-varying clock offset between site A and B’s timebases and TA→B = L/c is the
+time-of-flight from A to B with L the potentially time-varying path length and 𝑐 the speed of light across the
+path. We similarly send a pulse from site B to site A to generate TBB , and TBA = TBB + TB→A + ΔtAB where
+TB→A = L/c is the time-of-flight from B to A. For a constant distance L, a simple linear combination provides
+the well-known basic two-way formula [23-25],
+7
+首先，考虑两个固定站点之间光脉冲对的双向交换。在最简单的情况下，我们以站点 A的时基测量
+脉冲从站点A的出发时间 TAA，并以站点 B的时基测量同一脉冲到达站点 B的到达时间 TAB。必然
+有 TAB = TAA+TA→B−ΔtAB，其中ΔtAB是站点A和 B的时基之间缓慢变化的时钟偏移，TA→B = L/c
+是从 A到 B的飞行时间，L是可能随时间变化的路径长度，𝑐是光在该路径上的速度。我们类似地
+从站点 B向站点 A发送一个脉冲以生成 TBB，并且 TBA = TBB + TB→A +ΔtAB，其中 TB→A = L/c是
+从 B到 A的飞行时间。对于恒定距离 L，一个简单的线性组合给出了众所周知的基本双向公式 [23
+- 25]，
+ΔtAB =
+1
+2 [TAA − TAB − TBB + TBA] +
+1
+2 [TA→B − TB→A] + ΔTcal (1)
+whereΔTcal is some calibration constant for time offsets in the transceivers. For a fully reciprocal link, i.e.
+TA→B ≡ TB→A , the second term is exactly zero and the explicit time-of-flight dependence vanishes. However,
+if the time-of-flight difference, [TA→B − TB→A] , is non-zero, i.e. nonreciprocal, but the link is falsely assumed
+to be reciprocal, this non-reciprocity introduces a systematic error inΔ𝑡𝐴𝐵 . Withmotion, suchnon-reciprocity
+arises from two effects: asynchronous sampling of the two-way signals and relativistic non-reciprocity.
+其中 ΔTcal是收发器中时间偏移的某个校准常数。对于完全互易链路，即 TA→B ≡ TB→A，第二项恰
+好为零，并且明确的飞行时间依赖性消失。然而，如果飞行时间差 [TA→B − TB→A]不为零，即非互
+易，但链路被错误地假定为互易，这种非互易性会在 Δ𝑡𝐴𝐵 中引入系统误差。对于运动情况，这种
+非互易性源于两种效应:双向信号的异步采样和相对论非互易性。
+In addition to these two effects, motion will lead to errors in ΔtAB for three other reasons. First, the
+Doppler shifts on the received signals can introduce a systematic velocity dependence in the measured arrival
+times, TAB and TBA . Second, ΔTcal is velocity dependent as themultiple transceiver paths carry optical signals
+which are both unshifted, if local, or Doppler shifted, if remote. Third, motion complicates the resolution of
+timing ambiguities associated with the use of periodic waveforms, such as the pulses of a frequency comb.
+Table I quantifies these different effects that are described in more detail below.
+除了这两种效应外，运动还会由于其他三个原因导致 ΔtAB 出现误差。首先，接收到的信号上的多
+普勒频移会在测量的到达时间 TAB和 TBA中引入系统的速度依赖性。其次，ΔTcal取决于速度，因
+为多个收发器路径携带的光信号，如果是本地的则不发生频移，如果是远程的则发生多普勒频移。
+第三，运动使与使用周期性波形 (如频率梳的脉冲)相关的定时模糊度的分辨率变得复杂。表 I对下
+面更详细描述的这些不同效应进行了量化。
+III.A.1 Fundamental Relativistic Breakdown in Reciprocity
+III.A.1互易性中的基本相对论失效
+First consider the scenario in Fig. 3a where each site emits its pulse at exactly the same time in site A’s
+reference frame while site B is moving away from site A. Despite the simultaneous emission time, the time-
+of-flight for the two directions is not equal, i.e. TA→B ≠ TB→A , and their difference is TA→B − TB→A = LV/c2
+to first order in V , the closing velocity of site B with respect to the fixed site 𝐴 , where 𝐿 is the instantaneous
+clock separation. For modest values of 𝐿 = 4 km and V = 25 m/s , the non-reciprocal time-of-flight is 1ps ,
+which would cause a corresponding 1-ps error in ΔtAB if uncorrected. However, with an appropriate velocity
+estimate, we can correctly include the non-reciprocal time-of-flight in Eqn. (1).
+8
+首先考虑图 3a中的场景，在该场景中，在站点A的参考系中，每个站点在同一时刻发射其脉冲，而站
+点 B正远离站点A。尽管发射时间是同时的，但两个方向上的飞行时间并不相等，即 TA→B ≠ TB→A，
+并且它们的差值在 V (站点 B相对于固定站点 𝐴的闭合速度)的一阶近似下为 TA→B−TB→A = LV/c2
+，其中 𝐿是瞬时时钟间隔。对于适度的 𝐿 = 4 km和 V = 25 m/s值，非互易飞行时间为 1ps，如果
+不进行校正，这将在 ΔtAB 中导致相应的 1皮秒误差。然而，通过适当的速度估计，我们可以在式
+(1)中正确地考虑非互易飞行时间。
+Figure 3: (a) Fundamental relativistic breakdown in reciprocity. Pulses launched simultaneously from
+static clock A and moving clock B in site A’s reference frame experience a non-reciprocal time-of-flight with
+TA→B ≠ TB→A . (b) Breakdown in reciprocity due to asynchronous sampling. Pulses launched at different
+times (asynchronously) from static clock A and moving clock B (again relative to Site A’s reference frame),
+e.g. at t = 0 and at t = Δt async , experience different time-of-flights.
+图 3:(a)互易性的基本相对论性破坏。在站点A的参考系中，从静态时钟A和移动时钟 B同时发射的
+脉冲经历非互易飞行时间 TA→B ≠ TB→A。(b)由于异步采样导致的互易性破坏。从静态时钟 A和移
+动时钟 B(同样相对于站点 A的参考系)在不同时间 (异步)发射的脉冲，例如在 t = 0和 t = Δt async
+发射的脉冲，经历不同的飞行时间。
+III.A.2 Breakdown in Reciprocity due to Asynchronous Sampling
+III.A.2由于异步采样导致的互易性破坏
+Now consider the scenario in Fig. 3b, where the timing signals from the two sites are launched asyn-
+chronously with a time offset Δt async = TAB − TBA + ΔtAB (as will invariably be the case in any real system).
+With motion, this leads to a non-reciprocal time-of-flight of TA→B − TB→A = Δt async V/c . For O-TWTFT, the
+use of a transfer comb and linear optical sampling all but guarantees asynchronous sampling with Δt async
+ranging from 0 to 1/ (2Δfr) . At V = 25 m/s and Δfr = 2kHz , the non-reciprocal time-of-flight is 20ps , which
+would cause a corresponding 20-ps error in ΔtAB if uncorrected. However, this error can be avoided by in-
+terpolation of the timing signals to a common measurement time or equivalently by including a correction
+factor in (1).
+9
+现在考虑图 3b中的场景，其中来自两个站点的定时信号以时间偏移 Δt async = TAB − TBA + ΔtAB异
+步发射 (在任何实际系统中这将总是如此)。由于运动，这导致了 TA→B − TB→A = Δt async V/c的非互
+易飞行时间。对于光正交频分复用时间反转傅里叶变换 (O-TWTFT)，使用传输梳和线性光学采样
+几乎保证了异步采样，其中 Δt async 的范围从 0到 1/ (2Δfr)。在 V = 25 m/s和 Δfr = 2kHz时，非互
+易飞行时间为 20ps，如果不进行校正，这将在 ΔtAB中导致相应的 20皮秒误差。然而，这个误差可
+以通过将定时信号插值到一个共同的测量时间来避免，或者等效地通过在 (1)中包含一个校正因子
+来避免。
+III.A.3 Delay-Doppler Coupling
+III.A.3延迟 -多普勒耦合
+With motion, the light pulses suffer Doppler shifts. When combined with the system dispersion, this
+leads to a delay-Doppler coupling, which amounts to a systematic error in the measured arrival times TAB and
+TBA . For our optical heterodyne system, there are three distinct effects.
+由于运动，光脉冲会发生多普勒频移。当与系统色散相结合时，这会导致延迟 -多普勒耦合，这在
+测量的到达时间 TAB和 TBA中表现为系统误差。对于我们的光外差系统，有三种不同的效应。
+First, for an optical linkwith lumpeddispersion, 𝛽 path
+2 , the systematic error in arrival time is 2𝜋𝑣c𝛽 path
+2 V/c
+, where 𝑣c ∼ 200THz is the optical carrier. For our system, 𝛽 path
+2 is between 0.1 and 1ps2 , due to fiber-optic
+leads, telescope optics, and the air path. This effect is then of order 10 - 100 attoseconds for V = 25 m/s .
+首先，对于具有集总色散的光链路，𝛽 path
+2 ，到达时间的系统误差为 2𝜋𝑣c𝛽 path
+2 V/c，其中 𝑣c ∼ 200THz
+是光载波。对于我们的系统，由于光纤引线、望远镜光学器件和空气路径，𝛽 path
+2 在 0.1到 1ps2之
+间。对于 V = 25 m/s，这种效应的量级为 10 - 100阿秒。
+Second, we use linear optical sampling between frequency comb pulse trains to achieve femtosecond pre-
+cision in the measurement of the pulse arrival times. In linear optical sampling, we heterodyne the incoming
+pulse train of repetition rate, fr ∼ 200MHz , against a local pulse train with an offset repetition rate, fr ± Δfr
+. The resulting heterodyne signal is a series of pulse bursts, or interferograms, in the rf domain that repeat at
+Δfr ∼ 2kHz . The advantage of this approach is that any time shift in the incoming pulse train is amplified
+by a factor of fr/Δfr ∼ 105 in the timing of the rf-domain interferograms, thus enabling femtosecond timing
+precision. However, there is a penalty associated with this linear optical sampling – the timing error from
+the product of any Doppler shift and differential chirp, Δ𝛽 Combs
+2 , between the heterodyned comb pulses is
+amplified by fr/Δfr . This delay-Doppler systematic is thus of order (fr/Δfr) 2𝜋𝑣cΔ𝛽 Combs
+2 V/c . (See Appendix
+A for a derivation.) For our parameters, the resulting systematic error can exceed 1 ps without compensation,.
+10
+其次，我们在频率梳脉冲序列之间使用线性光学采样，以在脉冲到达时间的测量中实现飞秒精度。
+在线性光学采样中，我们将重复频率为 fr ∼ 200MHz的输入脉冲序列与具有偏移重复频率 fr ± Δfr
+的本地脉冲序列进行外差。得到的外差信号是一系列脉冲串，或射频域中的干涉图，它们以 Δfr ∼
+2kHz重复。这种方法的优点是，输入脉冲序列中的任何时间偏移在射频域干涉图的定时中被放大
+了 fr/Δfr ∼ 105倍，从而实现飞秒定时精度。然而，这种线性光学采样存在一个代价——外差梳状脉
+冲之间的任何多普勒频移和差分啁啾 Δ𝛽 Combs
+2 的乘积所产生的定时误差被放大了 fr/Δfr 倍。因此，
+这种延迟 -多普勒系统误差的量级为 (fr/Δfr) 2𝜋𝑣cΔ𝛽 Combs
+2 V/c。(推导见附录 A。)对于我们的参数，
+在没有补偿的情况下，产生的系统误差可能超过 1皮秒。
+To suppress these optical-dispersion effects to well below 1fs , a simple linear correction based on the
+above equations and an estimate of Δ𝛽 Combs
+2 and 𝛽 path
+2 is insufficient. Instead, we use a two-pronged ap-
+proach. We first reduce the optical dispersion, Δ𝛽 Combs
+2 and 𝛽 path
+2 , through the addition of dispersion-
+compensating fibers before the optical telescopes. Second, we adopt a technique from theRADAR community
+and find the effective arrival time of the received pulse from the peak of the cross-ambiguity function between
+themeasured interferogram and expected signal. The cross-ambiguity function search efficiently removes any
+remaining dispersion to all orders, meaning that the hardware dispersion compensation does not have to be
+exact.
+为了将这些光色散效应抑制到远低于 1fs，基于上述方程以及对 Δ𝛽 Combs
+2 和 𝛽 path
+2 的估计进行简单
+的线性校正并不足够。相反，我们采用双管齐下法。我们首先通过在光学望远镜之前添加色散补偿
+光纤来降低光色散 Δ𝛽 Combs
+2 和 𝛽 path
+2 。其次，我们采用雷达领域的一项技术，从测量的干涉图与预
+期信号之间的互模糊函数的峰值中找到接收脉冲的有效到达时间。互模糊函数搜索有效地消除了
+所有阶次的任何剩余色散，这意味着硬件色散补偿不必精确。
+The third delay-Doppler systematic occurs in the rf domain. The interferograms generated by the linear
+optical sampling are an rf pulse, described by an rf carrier and envelope. Any optical Doppler shift is mapped
+directly to the rf carrier, leading to a timing error in the rf domain of the interferograms of 2𝜋𝑣c𝛽RF2 V/c ,
+where 𝛽RF2 is the RF dispersion from photodetector responses, electrical filters, impedance mismatches etc.
+This timing error can reach nanoseconds for large (10’s ofMHz)Doppler shifts. However, asmentioned above,
+the optical pulse arrival time is found by dividing the interferogram arrival time in the rf domain by a factor
+of fr/Δfr ∼ 105 , which greatly suppresses any error. This is the inverse of the amplification factor described
+above. Nevertheless, we must apply a compensation filter, calculated during the system calibration, to the
+digitized rf signals to effectively set 𝛽RF2 close to zero and therefore achieve sub-femtosecond timing. III.A.4
+Velocity-Dependent Transceiver Calibration
+第三种延迟 - 多普勒系统效应出现在射频域。线性光学采样生成的干涉图是一个射频脉冲，由射
+频载波和包络描述。任何光学多普勒频移都直接映射到射频载波上，导致干涉图在射频域出现
+2𝜋𝑣c𝛽RF2 V/c 的定时误差，其中 𝛽RF2 是来自光电探测器响应、电滤波器、阻抗失配等的射频色散。
+对于大的 (几十兆赫兹)多普勒频移，这种定时误差可达纳秒级。然而，如上所述，通过将干涉图在
+rf域的到达时间除以 fr/Δfr ∼ 105 因子来确定光脉冲到达时间，这大大抑制了任何误差。这是上述
+放大因子的倒数。尽管如此，我们必须对数字化的射频信号应用在系统校准期间计算出的补偿滤波
+器，以有效地将 𝛽RF2 设置为接近零，从而实现亚飞秒定时。III.A.4与速度相关的收发器校准
+In the simplest case, the calibration constant, ΔT cal , in Eq. (1) reflects a time delay in the transceiver
+between the reference plane and the detection of the incoming pulses. However, each transceiver is far from a
+11
+compact point and consists of a distributed set of optical components comprising optical oscillators, frequency
+combs, modulated cw lasers, optical transceivers for detecting the arrival time of frequency comb pulses, and
+optical transceivers for the communication-based O-TWTFT as is illustrated in Fig. 2 (and later in Fig. 4).
+Nevertheless, in the absence of significant Doppler shifts, as in Refs. [2-4], the calibration of this distributed
+system can still be lumped into a single overall time offset, ΔTcal . Here, with Doppler shifts, that is no longer
+the case and this calibration must be expanded to include a velocity-dependent contribution, ΔTcal → ΔTcal+
+(V/c) ΔTVcal . The computation of these calibration terms requires in-depth probing of the various delays in
+the transceiver via an rf-domain optical time domain reflectometer (OTDR). Moreover, there are additional
+calibration terms associated with the use of a Doppler simulator rather than a moving clock. (See Section
+III.B. 4 for a detailed description.) As indicated in Table I, the maximum error is estimated based on the total
+transceiver path length, L transceiver , as
+在最简单的情况下，式 (1)中的校准常数 ΔT cal 反映了收发器中参考平面与检测到入射脉冲之间的
+时间延迟。然而，每个收发器远非一个紧凑的点，而是由一组分布式光学组件组成，包括光振荡器、
+频率梳、调制连续波激光器、用于检测频率梳脉冲到达时间的光收发器以及用于基于通信的光 -太
+赫兹波时间频率传递 (O - TWTFT)的光收发器，如图 2所示 (以及后面的图 4)。然而，在没有显著多
+普勒频移的情况下，如参考文献 [2 - 4]中那样，这个分布式系统的校准仍可归结为一个单一的整体
+时间偏移 ΔTcal。在此，存在多普勒频移时，情况就不再如此，并且这种校准必须扩展以包括与速度
+相关的贡献 ΔTcal → ΔTcal + (V/c) ΔTVcal。这些校准项的计算需要通过射频域光时域反射仪 (OTDR)
+深入探测收发器中的各种延迟。此外，与使用多普勒模拟器而非移动时钟相关还有其他校准项。(详
+细描述见第三节 B.4)。如表 I所示，基于收发器的总路径长度 L transceiver 估计最大误差如下
+VL transceiver /c2 .
+III.A.5 Periodic Waveform Ambiguities
+III.A.5周期性波形模糊性
+In our LOS approach, there is an integer ambiguity associated with the relative pulse number of the
+two interfering pulse trains - i.e. exactly which pulses overlapped at the transceiver. We ultimately measure
+three such interferograms, each with its own integer ambiguity, and combine their timing to compute the
+overall clock offset. For the fixed terminal case, we can combine these three integer ambiguities into a single
+integer, which is then resolved from the communication-channel O-TWTFT. With motion however, these
+integers enter the overall clock offset computation with different scale factors. (See Eqn. (20)). Moreover,
+the combination of motion and turbulence-induced signal fades means that the time-of-flight could change
+by more than the 5-ns ambiguity range between measurements. To counter these problems, the timing data
+from the communication-based O-TWTFT and comb-based O-TWTFT is combined early in the processing
+such that any ambiguities are resolved independently for each interferogram, i.e. set of interfering pulse
+trains.
+12
+在我们的视距 (LOS)方法中，两个干涉脉冲序列的相对脉冲数存在整数模糊性 -即收发器处哪些脉
+冲精确重叠。我们最终测量三个这样的干涉图，每个都有其自己的整数模糊性，并结合它们的定时
+来计算整体时钟偏移。对于固定终端情况，我们可以将这三个整数模糊性合并为一个整数，并通过
+通信信道光 -太赫兹波时间频率传递 (O - TWTFT)来解决。然而，存在运动时，这些整数以不同的
+比例因子进入整体时钟偏移计算。(见式 (20))。此外，运动和湍流引起的信号衰落的组合意味着飞
+行时间的变化可能超过测量之间 5纳秒的模糊范围。为了解决这些问题，在处理早期将基于通信的
+光 -太赫兹波时间频率传递 (O - TWTFT)和基于频率梳的光 -太赫兹波时间频率传递 (O - TWTFT)
+的定时数据进行合并，以便为每个干涉图 (即干涉脉冲序列组)独立解决任何模糊性。
+Table I: Five main sources of error in the clock offset due to the presence of motion. The estimated
+maximum errors are calculated for a closing velocity of +30 m/s and the current system parameters. The
+symbols are defined in the text.
+表 I:由于存在运动导致时钟偏移的五个主要误差源。针对 +30 m/s的接近速度和当前系统参数计
+算估计的最大误差。文中定义了符号。
+Source Dependence Maximum error (ps)
+Fundamental Relativistic Breakdown in Reciprocity V
+c2
+L 1
+Breakdown due to Asynchronous Sampling V
+c
+1
+2Δfr
+20
+Delay-Doppler Coupling (V
+c
+) 2𝜋𝑣c (𝛽 path
+2 + 𝛽RF2 + fr
+Δfr
+Δ𝛽 Combs
+2 ) 1
+Velocity-Dependent Transceiver Calibration V
+c2
+L transceiver 0.003*
+Periodic Waveform Ambiguities 1
+fr
+5000**
+源 依赖 最大误差 (皮秒)
+互易性中的基本相对论性失效 V
+c2
+L 1
+异步采样导致的失效 V
+c
+1
+2Δfr
+20
+延迟 -多普勒耦合 (V
+c
+) 2𝜋𝑣c (𝛽 path
+2 + 𝛽RF2 + fr
+Δfr
+Δ𝛽 Combs
+2 ) 1
+与速度相关的收发器校准 V
+c2
+L transceiver 0.003*
+周期性波形模糊性 1
+fr
+5000**
+*Ltransceiver ∼ 10 m
+*光收发器 ∼ 10 m
+**Assuming an error of one pulse
+**假设一个脉冲的误差
+III.B Detailed Derivation of Time-Frequency Comparison/Synchronization
+III.B时频比较/同步的详细推导
+Equations
+13
+公式
+Figure 4: Detailed schematic of master and remote sites. WDM: wavelength division multiplexor, ADC:
+Analog-to-Digital Converter, white ovals: fiber couplers, black dots: injection sites for transceiver calibration
+via OTDR, grey shading: one example set of delays (see Section III.B.3).
+图 4:主站和远程站的详细示意图。WDM:波分复用器，ADC:模数转换器，白色椭圆:光纤耦合器，
+黑点:通过 OTDR进行收发器校准的注入点，灰色阴影:一组延迟示例 (见 III.B.3节)。
+We now give a detailed derivation specific to the comb-based O-TWTFT. An overall description of the
+systemwas already provided in the introduction to Section II. The accompanying Fig. 2 above presents a high-
+level schematic of the system, while Fig. 4 is a more detailed schematic that connects the quantities discussed
+in the derivation with the physical layout. As emphasized in Fig. 4, at each site, all signals are digitized and
+processed in a real-time signal processorwhose clock is driven by the local combAorB. Therefore, all digitized
+samples are recorded on the local timebase, albeit with additional timing jitter and timing delays inherent in
+transferring the optical pulse train timing to the ADC clock (that must be calibrated and removed.) Indeed,
+as shown in Fig. 4, there are multiple delays between various detected signals within the transceiver. For
+the derivation, we initially ignore these delays and treat all measurements as occurring at a single reference
+point. Later, we discuss the transceiver calibration that adjusts the timing of these signals to the reference
+plane, effectively applying the calibration term, ΔTcal + (V/c) ΔTVcal , discussed earlier.
+14
+我们现在给出基于梳状 O-TWTFT的详细推导。系统的总体描述已在第二节引言中给出。上面附带
+的图 2展示了系统的高级示意图，而图 4是更详细的示意图，它将推导中讨论的量与物理布局联系
+起来。如图 4所强调的，在每个站点，所有信号都在由本地梳状信号 A或 B驱动时钟的实时信号
+处理器中进行数字化和处理。因此，所有数字化样本都记录在本地时基上，尽管在将光脉冲序列定
+时传输到 ADC时钟时存在额外的定时抖动和定时延迟 (必须进行校准并消除)。实际上，如图 4所
+示，收发器内各种检测信号之间存在多个延迟。在推导过程中，我们最初忽略这些延迟，并将所有
+测量视为在单个参考点进行。稍后，我们将讨论收发器校准，该校准将这些信号的定时调整到参考
+平面，有效地应用前面讨论的校准项 ΔTcal + (V/c) ΔTVcal。
+III.B.1 Local Timebase
+III.B.1本地时基
+The master frequency comb A’s field at Site A’s reference plane, z = zA , is
+主频率梳状信号 A在站点 A参考平面处的场 z = zA为
+𝐸𝐴 (𝑡, 𝑧𝐴) = 𝑒𝑖2𝜋𝑣𝐴𝑡∑
+𝑚
+𝐸𝐴,𝑚𝑒𝑖𝑚Φ𝐴(𝑡,𝑧𝐴) (2)
+where t is a general oracle time (a purely notational/mathematical convenience), the integer m labels
+the comb tooth number, ̃𝑣A is the frequency of some central comb tooth, EA,m is the amplitude of the mth
+comb tooth, and ΦA (t, z) is the phase of comb A’s pulse train at a position z and oracle time t. We write
+identical expressions for the remote and transfer combs with the subscript ”A” replaced by ”B” and ”X”,
+respectively. At site B, we define a reference plane z = 𝑧𝐵 . The repetition rate of Combs A and B are
+𝑓𝑟,𝐴 (𝑡) = (2𝜋)−1𝑑Φ𝐴 (𝑡, 𝑧𝐴) /𝑑𝑡 and fr,B (t) = (2𝜋)−1 dΦB (t, zB) /dt , respectively, as measured against the
+oracle timebase. Against their own timebases, both repetition rates are exactly the nominal repetition fre-
+quency ̂fr by definition, in this case, Eq. (2) is the usual comb equation with exponents 2𝜋mfrt + Φ (0, zA) .
+Comb X’s repetition rate fr,X (t) = (2𝜋)−1 dΦX (t, z) /dt is offset by∼ Δfr , the nominal difference in repetition
+frequencies. This offset repetition frequency Δfr sets the fundamental update rate of the overall measurement
+and is 2kHz here. Throughout, we assume fr (t) is close to ̂fr and varies slowly compared to 1/Δfr . As shown
+in Figure 2a, the repetition rate of each clock comb A or B is phase locked to the underlying optical oscillator
+at its site.
+其中 t为一般的预言时间 (纯粹是为了符号表示/数学上的便利)，整数m标记梳齿编号， ̃𝑣A是某个中
+心梳齿的频率，EA,m是第m个梳齿的幅度，ΦA (t, z)是梳齿A的脉冲序列在位置 z和预言时间 t处的
+相位。对于远程梳齿和传输梳齿，我们写出相同的表达式，只是将下标“A”分别替换为“B”和“X”。在
+站点 B，我们定义一个参考平面 z = 𝑧𝐵。梳齿A和 B的重复率分别为 𝑓𝑟,𝐴 (𝑡) = (2𝜋)−1𝑑Φ𝐴 (𝑡, 𝑧𝐴) /𝑑𝑡
+和 fr,B (t) = (2𝜋)−1 dΦB (t, zB) /dt，这是相对于预言时基测量得到的。根据它们各自的时基，根据定
+义，两个重复率都恰好是标称重复频率 ̂fr。在这种情况下，式 (2)是具有指数 2𝜋mfrt+Φ (0, zA)的
+通常梳齿方程。梳齿 X的重复率 fr,X (t) = (2𝜋)−1 dΦX (t, z) /dt偏移了 ∼ Δfr，即重复频率的标称差
+值。这个偏移后的重复频率 Δfr设定了整体测量的基本更新率，在此处为 2kHz。在整个过程中，我
+们假设 fr (t)接近 ̂fr，并且与 1/Δfr相比变化缓慢。如图 2a所示，每个时钟梳齿 A或 B的重复率都
+与其所在站点的底层光振荡器锁相。
+15
+In the above expression, t is some inaccessible oracle time. The measurable time at each site is defined
+through the comb phase. For site A, the phase of comb A, ΦA (t, zA) defines the timebase as indicated in the
+following equivalent expressions:
+在上述表达式中，t是某个不可访问的预言时间。每个站点的可测量时间是通过梳齿相位定义的。对
+于站点 A，梳齿 A的相位 ΦA (t, zA)按照以下等效表达式定义时基:
+ΦA (t, zA) ≡ 2𝜋 ̂frtA (t)
+= 2𝜋 ̂fr {t + ΔtA (t)} . (3)
+= 2𝜋kA
+The first expression of Eqn. (3) expresses the direct relationship between site A’s timebase tA (t) and
+comb A’s phase. In other words, a ”tick” in the timebase occurs at every integer multiple (of 2𝜋) of the phase
+– or equivalently at the arrival of an optical pulse at the reference plane - and we define the time interval
+between ticks as 1/ ̂fr according to that clock. The phase is a continuous function so that this timebase is well
+defined in the intervals between ticks. In general, we use the phase, ΦA (t, zA) , rather than tA (t) to describe
+the timebase, which avoids notational and Doppler-related complexities. The second expression of Eqn. (3)
+relates the comb A timebase to oracle time through a slowly varying time-offset ΔtA (t) . (In the Methods of
+Ref. (), this quantity appears as 𝜏A ). Finally, the third expression of Eqn. (3) relates the comb A timebase to
+the sample number, kA , of the analog-to-digital converter (ADC) at site A (which is clocked by the comb A
+pulse train as shown in Fig. 4). In reality, there is excess timing jitter and an additional time offset between
+comb A’s phase and kA , but we ignore these factors until the calibration discussion. To reiterate, integer
+values of ADC sample number, kA , correspond to the kA th pulse arrival at z = zA and to ΦA (t, zA) = 2𝜋kA .
+As the phase is continuous, so too kA is not restricted to integer values and we will consider fractional values
+retrieved, for example, from fitting a peak with subsample precision. At Site B, all the above equations apply
+after replacing the subscript A with B.
+式 (3)的第一个表达式表示站点 A的时基 tA (t)与梳状信号 A的相位之间的直接关系。换句话说，
+时基中的一个“滴答”出现在相位的每个整数倍 ( 2𝜋) )处——或者等效地出现在光脉冲到达参考平
+面时——并且根据该时钟，我们将滴答之间的时间间隔定义为 1/ ̂fr。相位是一个连续函数，因此这
+个时基在滴答之间的间隔中定义良好。一般来说，我们使用相位ΦA (t, zA)而不是 tA (t)来描述时基，
+这避免了符号和多普勒相关的复杂性。式 (3)的第二个表达式通过一个缓慢变化的时间偏移 ΔtA (t)
+将梳状信号A的时基与预言时间联系起来。(在参考文献 ()的方法中，这个量表示为 𝜏A )。最后，式
+(3)的第三个表达式将梳状信号 A的时基与站点 A处模数转换器 (ADC)的采样数 kA 联系起来 (如
+图 4所示，它由梳状信号 A的脉冲序列提供时钟)。实际上，存在过量的定时抖动以及梳状信号 A
+的相位与 kA之间的额外时间偏移，但在进行校准讨论之前，我们忽略这些因素。重申一下，ADC
+采样数 kA的整数值对应于第 kA个脉冲到达 z = zA以及ΦA (t, zA) = 2𝜋kA。由于相位是连续的，所
+以 kA 也不限于整数值，我们将考虑例如通过用亚采样精度拟合峰值得到的分数值。在站点 B，将
+下标 A替换为 B后，上述所有方程都适用。
+Our goal is to calculate the timeoffset between sites, i.e. ΔtAB ≡ ΔtA−ΔtB = (2𝜋 ̂fr)
+−1 [ΦA (t, zA) − ΦB (t, zB)]
+. The simplest approach would be direct two-way transfer of Combs A and B between the sites followed by
+16
+direct detection, as implied in Section III.A. However, the timing signals then have picosecond-level jitter/sys-
+tematics because of photodetection and the ADC sample clock jitter and systematics. We can avoid this un-
+certainty through heterodyne detection between the optical pulses themselves. However, the short pulses
+from combs A and B would rarely overlap (unless the time-of-flight was an exact multiple of ̂f−1r ). Hence, we
+introduce the transfer comb X that runs at an offset repetition rate as illustrated in Fig. 2. We measure the
+phase difference between Comb X and Comb A at the master site, and between Comb X and Comb B both at
+the remote and master site. From these data, we extract the desired phase difference ΦA (t, zA) − ΦB (t, zB) .
+我们的目标是计算站点之间的时间偏移，即 ΔtAB ≡ ΔtA−ΔtB = (2𝜋 ̂fr)
+−1 [ΦA (t, zA) − ΦB (t, zB)]。最
+简单的方法是如第三节 A部分所述，在站点之间直接双向传输梳子 A和 B，然后直接进行检测。然
+而，由于光电探测以及 ADC采样时钟抖动和系统误差，定时信号会有皮秒级的抖动/系统误差。我
+们可以通过光脉冲本身之间的外差检测来避免这种不确定性。然而，梳子A和 B发出的短脉冲很少
+会重叠 (除非飞行时间是 ̂f−1r 的精确倍数)。因此，我们引入了以偏移重复率运行的传输梳子 X，如
+图 2所示。我们在主站点测量梳子 X和梳子 A之间的相位差，在远程站点和主站点都测量梳子 X
+和梳子 B之间的相位差。从这些数据中，我们提取出所需的相位差 ΦA (t, zA) − ΦB (t, zB)。
+III.B.2 Computation of the Clock Offset
+III.B.2时钟偏移的计算
+The three heterodyne signals between the combs effectively measure their phase differences, as illus-
+trated in Fig. 5. The pulsed nature of the comb signal provides a much more precise measurement of the
+phase crossings (i.e. points of equal phase modulo 2𝜋 ) between oscillators, but interpolation is required to
+evaluate the phase difference during the intervening period. Figure 5c shows the phase difference between
+combs A and X, evaluated at the master site. We similarly measure the phase difference between combs B
+and X at each site.
+梳子之间的三个外差信号有效地测量了它们的相位差，如图 5所示。梳子信号的脉冲特性为振荡器
+之间的相位交叉 (即模 2𝜋的等相位点)提供了更精确的测量，但在中间时间段需要进行插值来评估
+相位差。图 5c显示了在主站点评估的梳子 A和 X之间的相位差。我们在每个站点类似地测量梳子
+B和 X之间的相位差。
+17
+Figure 5: Diagram illustrating the relationship between the interferogram produced by (a) the interfer-
+ence of two combs and (b) the analogous heterodyne mixing of continuous-wave oscillators. (c) The peak
+of the interferograms between the combs yield their associated phase difference with orders-of-magnitude
+higher precision than if the detected repetition rates were instead measured as in (b). This higher precision
+is a consequence of the shot-noise limited signal-to-noise ratio and the ∼ 1THz measurement bandwidth set
+by the optical pulse bandwidth. As indicated in the bottom graph, we can view the phase offset, alternately,
+against ”oracle time”, which is mathematically convenient but experimentally inaccessible, or the local time-
+base, evaluated in terms of the local optical phase or the local ADC sample number. Note the kAX are not
+integers.
+18
+图 5:示意图，展示了 (a)两个梳子的干涉产生的干涉图与 (b)连续波振荡器的类似外差混频之间的
+关系。(c)梳子之间干涉图的峰值产生它们相关的相位差，其精度比 (b)中通过检测重复率来测量要
+高几个数量级。这种更高的精度是散粒噪声限制的信噪比和由光脉冲带宽设置的 ∼ 1THz测量带宽
+的结果。如底部图表所示，我们可以交替地将相位偏移相对于“预言时间”(这在数学上方便但实
+验上无法实现)或本地时基来查看，本地时基根据本地光相位或本地 ADC样本数来评估。注意 kAX
+不是整数。
+Mathematically, the intensity of the heterodyne signal between the master (A) and transfer (X) combs
+(i.e. the master-transfer interferogram) is
+在数学上，主 (A)和传输 (X)梳子之间的外差信号强度 (即主 -传输干涉图)为
+𝐼𝐴𝑋 (𝑡, 𝑧𝐴) = 𝑒𝑖2𝜋(𝑣𝑋−𝑣𝐴)𝑡∑
+𝑚′
+𝐸∗𝐴,𝑚′𝑒−𝑖𝑚′Φ𝐴(𝑡,𝑧𝐴)∑
+𝑚
+𝐸𝑋,𝑚𝑒𝑖𝑚Φ𝑋 (𝑡,𝑧𝐴) + c.c. (4)
+(It is actually measured at the local ADC indicated in Fig. 4, but we consider it here at z = zA ). We select
+similar nominal central frequencies so that low-pass filtering retains only terms for which m = m′ . Figure 6
+shows an example measured interferogram.
+(实际上是在图 4所示的本地 ADC处测量的，但我们在此处考虑它在 z = zA时的情况)。我们选择
+相似的标称中心频率，以便低通滤波仅保留m = m′的项。图 6显示了一个测量的干涉图示例。
+Equivalent Time offset (Φ𝑋 − Φ𝐴) / (2𝜋𝑓𝑟) [ps]
+等效时间偏移 (Φ𝑋 − Φ𝐴) / (2𝜋𝑓𝑟) [皮秒]
+Figure 6: Example digitized interferogram between comb A and comb X (blue line). To find its center,
+it is first filtered by a matched filter, then a Hilbert transform is applied to generate an envelope function
+(red dashed line) followed by a subsample interpolation to find its precise peak position. The other interfero-
+grams require a more involved procedure (cross-ambiguity function search) to find their peaks’ position due
+to Doppler shifts.
+19
+图 6:梳子 A和梳子 X之间的数字化干涉图示例 (蓝色线)。为了找到其中心，首先通过匹配滤波器
+对其进行滤波，然后应用希尔伯特变换生成包络函数 (红色虚线)，接着进行子采样插值以找到其精
+确的峰值位置。由于多普勒频移，其他干涉图需要更复杂的过程 (互模糊函数搜索)来找到其峰值位
+置。
+With appropriate substitution of the subscripts, we write similar expressions for the remote-transfer in-
+terferogram, IBX (t, zA) and the transfer-remote interferogram, IXB (t, zB) . Dropping the carrier term and as-
+suming a flat detector response (see Appendix A), the three interferograms are
+通过适当地替换下标，我们为远程传输干涉图 IBX (t, zA)和传输-远程干涉图 IXB (t, zB)写出类似的表
+达式。去掉载波项并假设探测器响应平坦 (见附录 A)，这三个干涉图为
+𝐼𝐴𝑋 (𝑡, 𝑧𝐴) = ∑
+𝑚
+𝐸𝑋,𝑚𝐸∗𝐴,𝑚𝑒𝑖𝑚{Φ𝑋 (𝑡,𝑧𝐴)−Φ𝐴(𝑡,𝑧𝐴)}
+IBX (t, zA) = ∑
+m
+EX,mE∗B,meim{ΦX(t,zA)−ΦB(t,zA)} (5)
+IXB (t, zB) = ∑
+m
+E∗B,mEX,meim{ΦX(t,zB)−ΦB(t,zB)}
+These sums describe a series of interferograms, or peaks, at times whenever the phase difference is zero
+modulo 2𝜋 , as illustrated in Fig. 5. They repeat at the difference in repetition rates, Δfr . Consider the stream
+of interferograms represented by IAX . Let us introduce the integer pAX that counts successive interferogram
+peaks that occur at oracle times 𝑡 = 𝑡𝑝𝐴𝑋 so that we have ΦX (tpAX, zA) − ΦA (tpAX, zA) = 2𝜋pAX . Of course,
+we do not have access to these oracle times, tpAX . Rather, we have access to the interferogram peak locations
+with respect to the local ADC clock: ΦA (tpAX, zA) ≡ 2𝜋kpAX . (See Figure 5c.) We record the ADC sample
+numbers kpAX corresponding to the pAX interferogramwith sub-sample precision by applying amatched filter
+to the incoming interferogram signal, calculating the Hilbert transform to find the envelope, and fitting the
+peak. (See Fig. 6.) The end result is set of paired values {pAX, kpAX} .
+这些和描述了一系列干涉图或峰值，每当相位差为 2𝜋的整数倍时就会出现，如图 5所示。它们以重
+复率之差 Δfr重复出现。考虑由 IAX表示的干涉图流。我们引入整数 pAX，它对在预言时间 𝑡 = 𝑡𝑝𝐴𝑋
+出现的连续干涉图峰值进行计数，这样我们就有了 ΦX (tpAX, zA) − ΦA (tpAX, zA) = 2𝜋pAX 。当然，
+我们无法获取这些预言时间 tpAX 。相反，我们可以获取相对于本地 ADC时钟的干涉图峰值位置:
+ΦA (tpAX, zA) ≡ 2𝜋kpAX。(见图 5c)。我们通过对输入的干涉图信号应用匹配滤波器、计算希尔伯特
+变换以找到包络并拟合峰值，以亚采样精度记录与 pAX干涉图对应的 ADC采样数 kpAX。(见图 6)。
+最终结果是一组配对值 {pAX, kpAX}。
+For the interferograms IBX and IXB , we introduce the analogous integers pBX andpXB that count successive
+interferogram peaks occurring at oracle times tpBX and tpXB . For IBX , we find the interferogram peak location
+as kpBX against site A’s ADC clock, whereas for IXB , we find the interferogram peak location as kpXB against
+site B’s ADC clock. In these cases, the incoming comb light and thus interferograms suffer from Doppler
+shifts. Therefore, we cannot find the peak locations by the same matched-filter approach as for the kpAX as
+this would incur intolerable systematics due to coupling between the extracted peak values and the Doppler
+shifts due to dispersion. (See Section III.A.3.) Instead, we use a cross-ambiguity function search, as described
+in Appendix A. The end results is again two sets of paired values, {𝑝𝐵𝑋 , 𝑘𝑝𝐵𝑋 } and {𝑝𝑋𝐵, 𝑘𝑝𝑋𝐵} .
+20
+对于干涉图 IBX和 IXB，我们引入类似的整数 pBX和 pXB，它们对在预言时间 tpBX和 tpXB出现的连
+续干涉图峰值进行计数。对于 IBX，我们相对于站点 A的 ADC时钟将干涉图峰值位置确定为 kpBX
+，而对于 IXB，我们相对于站点 B的 ADC时钟将干涉图峰值位置确定为 kpXB。在这些情况下，入
+射的梳状光以及因此产生的干涉图会受到多普勒频移的影响。因此，我们不能像对 kpAX 那样通过
+相同的匹配滤波器方法来找到峰值位置，因为这会由于提取的峰值与色散引起的多普勒频移之间的
+耦合而产生无法容忍的系统误差。(见第三节 A.3)。相反，我们使用附录 A中描述的交叉模糊函数
+搜索。最终结果同样是两组配对值，{𝑝𝐵𝑋 , 𝑘𝑝𝐵𝑋 }和 {𝑝𝑋𝐵, 𝑘𝑝𝑋𝐵}。
+We connect the recorded pairs of data from the interferogram peaks with the comb phases as follows.
+我们按如下方式将从干涉图峰值记录的数据对与梳状相位连接起来。
+On site A, from the master-transfer (AX) interferogram,
+在站点 A，从主传输 (AX)干涉图中，
+ΦX (tpAX, zA) − ΦA (tpAX, zA) = 2𝜋pAX , (6)
+ΦA (tpAX, zA) ≡ 2𝜋kpAX. (7)
+On site A, from the remote-transfer (BX) interferogram,
+在站点 A，从远程传输 (BX)干涉图中，
+ΦX (tpBX, zA) − ΦB (tpBX, zA) = 2𝜋pBX , (8)
+ΦA (tpBX, zA) ≡ 2𝜋kpBX. (9)
+On site B, from the transfer-remote (XB) interferogram,
+在站点 B，从传输-远程 (XB)干涉图中，
+ΦX (tpXB, zB) − ΦB (tpXB, zB) = 2𝜋pXB. (10)
+ΦB (tpXB, zB) ≡ 2𝜋kpXB. (11)
+In writing Eqns. (6) through (11), the comb phases appear on the left hand side andmeasured quantities
+appear on the right hand side. Again, these equations for now ignore any offsets due to propagation delays
+internal to each site and timing noise. (Section III.B.3 discusses the system calibration.)
+在推导方程 (6)至 (11)时，梳状相位出现在左手边，测量量出现在右手边。同样，目前这些方程忽
+略了由于每个站点内部的传播延迟和定时噪声引起的任何偏移。(第三节 B.3讨论了系统校准。)
+21
+The integers pAX, pBX , and pXB represent the number of excess pulses that the transfer comb has accu-
+mulated compared to the master or remote comb since the start of each site’s pulse counter. pAX is straight-
+forwardly counted as the co-located master and transfer combs yields a stable, reliably measurable IAX that
+peaks for each and every excess pulse from the transfer comb. However, turbulence-induced fades can lead to
+missing interferograms for IBX and IXB . Therefore, pBX and pXB must be resolved using the communications-
+channel-based TWTFT system as described in Appendix B.
+整数 pAX, pBX和 pXB表示自每个站点的脉冲计数器启动以来，传输梳相对于主梳或远程梳积累的多
+余脉冲数。pAX直接计数，因为共置的主梳和传输梳产生一个稳定的、可可靠测量的 IAX，它在传
+输梳的每个多余脉冲处达到峰值。然而，湍流引起的衰落可能导致 IBX和 IXB的干涉图缺失。因此，
+pBX和 pXB必须使用附录 B中描述的基于通信信道的 TWTFT系统来解析。
+We now rewrite these equations to (i) effectively eliminate the transfer comb phase and (ii) formally
+obtain equations as in two-way time transfer. This elimination of the transfer comb phase is achieved by
+using Eqn. (6) and a linear expansion of the phase to map ΦX to ΦA as
+我们现在将这些方程重写为:(i)有效地消除传输梳相位；(ii)正式得到双向时间传输中的方程。通过
+使用方程 (6)和相位的线性展开将 ΦX映射到 ΦA，实现了传输梳相位的消除，如下所示
+Φ𝑋 (𝑡, 𝑧𝐴) = Φ𝐴 (𝑡, 𝑧𝐴) + 2𝜋𝑝𝐴𝑋 + 2𝜋Δ𝑓𝑟 {𝑡 − 𝑡𝑝𝐴𝑋 } (12)
+where 𝑡 is near 𝑡𝑝𝐴𝑋 . In the implementation, this mapping is done through interpolation and does not
+require knowledge of Δfr . Note the right-hand side includes oracle times but only as a difference, and thus
+the offset between oracle time and the local site A timebase, ΔtA , drops out. We will use Eq. (12) liberally
+below.
+其中 𝑡靠近 𝑡𝑝𝐴𝑋 。在实现中，此映射通过插值完成，并且不需要知道 Δfr。请注意，右侧包括预言
+时间，但仅作为差值，因此预言时间与本地站点 A时基 ΔtA之间的偏移量消失了。我们将在下面大
+量使用式 (12)。
+To formally obtain the two-way time-transfer equations, we identify two events that occur at every update
+time interval 1/Δfr (assuming no turbulence fades):
+为了正式得到双向时间传输方程，我们确定在每个更新时间间隔 1/Δfr 发生的两个事件 (假设没有
+湍流衰落):
+Event 1: Effective transmission of the comb A time (or phase) to site B, as recorded by the pXB th peak
+of the IXB interferogram at oracle time t = tpXB . In the conventional two-way time transfer, we would record
+the departure time TAA from site A (as measured against site A’s timebase) and the arrival time TAB at site B
+(as measured against site B’s timebase). In analogy, for Event 1, we formally define:
+事件 1:在预言时间 t = tpXB，由 IXB干涉图的第 pXB个峰值记录的梳状 A时间 (或相位)有效传输到
+站点 B。在传统的双向时间传输中，我们会记录从站点 A出发的时间 TAA (相对于站点 A的时基测
+量)和到达站点 B的时间 TAB (相对于站点 B的时基测量)。类似地，对于事件 1，我们正式定义:
+22
+TAB ≡ (2𝜋 ̂fr)
+−1ΦB (tpXB, zB)
+TAA ≡ (2𝜋 ̂fr)
+−1ΦA (tpXB − TA→B (tpXB) , zA) (13)
+where we convert from phase to time through the nominal repetition rate, ̂fr and TA→B (tpXB) is the time-
+of-flight for a signal that arrives at site B at oracle time tpXB . Therefore, we have a pair of TAB and TAA
+associated with each pXB .
+其中我们通过标称重复率从相位转换为时间， ̂fr 和 TA→B (tpXB)是在预言时间 tpXB 到达站点 B的信
+号的飞行时间。因此，我们为每个 pXB有一对 TAB和 TAA。
+Event 2 Effective transmission of the comb B time (or phase) to site A, as recorded by the pвxth peak of
+the IBX interferogram at oracle time t = tpBX . Again, in the conventional two-way time transfer, we would
+record the departure time TBB from site B (as measured against site B’s timebase) and the arrival time TBA
+at site A (as measured against site A’s timebase). In analogy, for Event 2 we formally define:
+事件 2:在预言时间 t = tpBX，由 IBX干涉图的第 pвx个峰值记录的梳状 B时间 (或相位)有效传输到
+站点 A。同样，在传统的双向时间传输中，我们会记录从站点 B出发的时间 TBB (相对于站点 B的
+时基测量)和到达站点 A的时间 TBA (相对于站点 A的时基测量)。类似地，对于事件 2，我们正式
+定义:
+(14)
+TBA ≡ (2𝜋 ̂fr)
+−1ΦA (tpBX, zA)
+TBB ≡ (2𝜋 ̂fr)
+−1ΦB (tpBX − TB→A (tpBX) , zB)
+where 𝑇𝐵→𝐴 (𝑡𝑝𝐵𝑋) is the time of flight for an event that arrives at site 𝐴 at oracle time 𝑡𝑝𝐵𝑋 . We have a
+pair of TBA and TBB associated with each pBX .
+其中 𝑇𝐵→𝐴 (𝑡𝑝𝐵𝑋)是在预言时间 𝑡𝑝𝐵𝑋 到达站点 𝐴的事件的飞行时间。我们为每个 pBX都有一对 TBA
+和 TBB与之相关联。
+We can connect these definitions Eqns. (13) and (14) with the actual measurements, Eqns. (6) through
+(11) as (see Appendix C for derivation):
+我们可以将这些定义式 (13)和 (14)与实际测量式 (6)至 (11)联系起来，如下所示 (推导过程见附录
+C):
+𝑓𝑟𝑇𝐴𝐴 = 𝑘𝑝𝑋𝐵 −
+Δ𝑓𝑟
+𝑓𝑟 + Δ𝑓𝑟
+(𝑘𝑝𝑋𝐵 − 𝑘𝑝𝐴𝑋 + 𝑝𝑋𝐵 − 𝑝𝐴𝑋) + 𝑝𝑋𝐵 − 𝑝𝐴𝑋 (a)
+(15)
+̂frTAB = kpXB (b)
+̂frTBB = kpBX +
+Δfr
+̂fr
+(kpBX − kpAX) + pAX − pBX (c)
+23
+̂frTBA = kpBX (d)
+We can now find the time difference by use of the standard two-way time-transfer equation, e.g. Eqn.
+(1),
+现在我们可以通过使用标准的双向时间传递方程，例如式 (1)，来求出时间差。
+Δ𝑡𝐴𝐵 =
+1
+2 [𝑇𝐴𝐴 − 𝑇𝐴𝐵 − 𝑇𝐵𝐵 + 𝑇𝐵𝐴] +
+1
+2 [𝑇𝐴→𝐵 (𝑡𝑝𝑋𝐵) − 𝑇𝐵→𝐴 (𝑡𝑝𝐵𝑋)] + Δ𝑇𝑐𝑎𝑙 + (𝑉/𝑐) Δ𝑇𝑉𝑐𝑎𝑙 (16)
+evaluated at the mean oracle time t = (tpBX + tpXB) /2 and where we have introduced a static, ΔTcal , and
+velocity dependent, ΔTVcal , calibration term whose determination is discussed in Section III.B3.
+在平均预言时间 t = (tpBX + tpXB) /2进行评估，并且我们引入了一个与静态的 ΔTcal 和速度相关的
+ΔTVcal校准项，其确定方法将在第三节 B3中讨论。
+This formula can be derived by use of Eqn. (3) and their analog at Site B, Eqn. (13), Eqn. (14), and the
+expansion ΦB (tpBX − TB→A (tpBX) , zB) ≈ ΦB (tpBX, zB) − 2𝜋 ̂frTB→A (tpBX) .
+这个公式可以通过使用式 (3) 及其在站点 B 的类似式 (13)、式 (14) 以及展开式
+ΦB (tpBX − TB→A (tpBX) , zB) ≈ ΦB (tpBX, zB) − 2𝜋 ̂frTB→A (tpBX)推导得出。
+To evaluate this quantity, e.g. Eqn. (16), we require the middle term, which is the non-reciprocal time-
+of-flight. Based on the discussion in Section III.A.1 and III.A.2 as well as Refs. [26,27], for our geometry
+为了评估这个量，例如式 (16)，我们需要中间项，即非互易飞行时间。基于第三节 A.1和 A.2以及
+参考文献 [26,27]中的讨论，对于我们的几何结构
+TA→B (tpXB) − TB→A (tpBX) =
+V
+c Δt async +
+V
+c2 [LA − LB] (17)
+which assumes a mirror moving at closing velocity V/2 located at a distance LA (t) from site A and
+LB (t) from site B . Note that in this geometry, the difference LA − LB is time independent and must be
+roughly calibrated by measuring the distances for a shorted link. To generalize to the alternate scenario of
+a stationary clock A and a moving clock B, we would replace Eqn. (17) with TA→B (tpXB) − TB→A (tpBX) =
+V
+c
+[Δtasync + TB→A (tpBX)] and in addition introduce a time dilation term.
+它假设一个以接近速度 V/2移动的镜子，位于距离站点 A为 LA (t)且距离站点 B为 LB (t)的位置。
+请注意，在这种几何结构中，差值 LA − LB 与时间无关，必须通过测量短链路的距离进行大致校
+准。为了推广到静止时钟 A 和移动时钟 B 的另一种情况，我们将用 TA→B (tpXB) − TB→A (tpBX) =
+V
+c
+[Δtasync + TB→A (tpBX)]替换式 (17)，并且还引入一个时间膨胀项。
+Note that the asynchronous sampling time offset,Δt async = TAB−TBA+ΔtAB , defined initially in Section
+III.A.2 notably depends on the clock offset so that a solution of (17) requires solving for ΔtAB .
+24
+请注意，最初在第三节 A.2中定义的异步采样时间偏移 Δt async = TAB − TBA + ΔtAB 显著取决于时
+钟偏移，因此求解式 (17)需要求解 ΔtAB。
+However, we first require the instantaneous closing velocity, V, which is assumed slowly varying on the
+timescale of 1/Δfr . It is computed from the derivative of the timestamps and is given by
+然而，我们首先需要瞬时关闭速度 V，假设它在 1/Δfr的时间尺度上缓慢变化。它由时间戳的导数
+计算得出，表达式为
+V
+c = 1 −
+√
+ṪBB
+ṪBA
+ṪAA
+ṪAB
+, (18)
+where each derivative is computed using a 3-point numerical derivative centered on the right time, which
+is accurate up to second order. This equation follows from Eqns. (13) and (14) and simply
+其中每个导数使用以正确时间为中心的三点数值导数来计算，其精度高达二阶。此方程由式 (13)和
+(14)推导得出，简单地
+reflects the Doppler shift on the received pulse trains, e.g.
+反映了接收脉冲序列上的多普勒频移，例如
+̇𝑇𝐵𝐵 = (2𝜋𝑓𝑟)
+−1
+𝑑Φ𝐵 (𝑡 − 𝑇𝐵→𝐴 (𝑡) , 𝑧𝐵) /𝑑𝑡 = [1 − 𝑉/𝑐] 𝑓𝑟,𝐵 (𝑡) /𝑓𝑟.
+Solving Eqn. (16) by use of Eqns. (17) and the expression for Δt async gives,
+通过使用式 (17)和 Δt async 的表达式求解式 (16)，可得
+ΔtAB =
+1
+2 − V/c {TAA − TAB − TBB + TBA + 2ΔTcal +
+V
+c ([TAB − TBA] +
+1
+c [LA − LB] + 2ΔTVcal)} (19)
+or using Eqn. (15)a-d to express the clock offset directly in terms of the measured quantities,
+或者使用式 (15)a - d直接根据测量量来表示时钟偏移，
+ΔtAB =
+1
+2 − V/c {
+Δfr
+̂f2r
+[kpAX − kpBX + (1 + Δfr/ ̂fr)
+−1 (kpAX − kpXB − pXB + pAX)]
++ 1̂fr
+[pXB + pBX − 2pAX] + 2ΔT cal (20)
++ 1
+𝑓𝑟
+𝑉
+𝑐 (𝑘𝑝𝑋𝐵 − 𝑘𝑝𝐵𝑋 + 𝑓𝑟𝑐−1 [𝐿𝐴 − 𝐿𝐵] + 2𝑓𝑟Δ𝑇𝑉𝑐𝑎𝑙)}
+Alternatively, to connect with [16], we can retain an explicit time-of-flight term using Eqn. (33) from
+Appendix C and note that tpAX − tpXB = f−1r kpAX − f−1r kpXB + ΔtAB to write
+25
+另外，为了与 [16]建立联系，我们可以使用附录 C中的式 (33)保留一个明确的飞行时间项，并注
+意到 tpAX − tpXB = f−1r kpAX − f−1r kpXB + ΔtAB来写
+ΔtAB =
+1
+2 − V/c + Δfr/ ̂fr
+{Δfr̂fr
+{2 ̂f−1r kpAX − ̂f−1r kpXB − ̂f−1r kpBX} +
+Δfr
+̂fr
+TA→B (tpXB)
++ ̂f−1r [pXB + pBX − 2pAX] + 2ΔT cal (21)
++Vc (
+̂f−1r kpXB − ̂f−1r kpBX + c−1 [LA − LB] + 2ΔTVcal)}
+We note that solving for TA→B (tpXB) to first order in velocity through another combination of our
+我们注意到，通过我们的另一种组合方式将 TA→B (tpXB)求解到速度的一阶
+four effective
+四个有效
+yields𝑇𝐴→𝐵 (𝑡𝑝𝑋𝐵) = 12 [𝑇𝐴𝐵 − 𝑇𝐴𝐴 + 𝑇𝐵𝐴 − 𝑇𝐵𝐵]+14 (𝑉/𝑐) [𝑇𝐴𝐵 + 𝑇𝐴𝐴 − 𝑇𝐵𝐴 − 𝑇𝐵𝐵]+12 (𝑉/𝑐2) [𝐿𝐴 − 𝐿𝐵]
+which in turn could be expressed in terms of measured quantities via Eqn. (15).
+𝑇𝐴→𝐵 (𝑡𝑝𝑋𝐵) = 12 [𝑇𝐴𝐵 − 𝑇𝐴𝐴 + 𝑇𝐵𝐴 − 𝑇𝐵𝐵]+14 (𝑉/𝑐) [𝑇𝐴𝐵 + 𝑇𝐴𝐴 − 𝑇𝐵𝐴 − 𝑇𝐵𝐵]+12 (𝑉/𝑐2) [𝐿𝐴 − 𝐿𝐵]
+，进而可以通过式 (15)根据测量量来表示它。
+III.B.3 Transceiver calibration
+III.B.3收发器校准
+As discussed previously, the above equations assume measurements at one site are made at exactly the
+same physical point. However, as shown in Fig. 4, each site is far from a single physical point. To obtain the
+delays, we implemented a customOptical TimeDomain Reflectometer (OTDR)with the FPGA-DSP platform.
+A cw laser was amplitude-modulated by a 5 ns pulse and injected at all possible fiber inputs to the system,
+indicated by the black dots of Fig. 4, while the digitized detected signal wasmeasured at all possible locations.
+One such set of paths for a single injection point is indicated by the grey shading in Fig. 4. We also include
+an additional detector to record the launch time of the pulse. Each pair of launch and detection times yields
+one particular linear combination of the system delays, which is captured through a measurement matrix M
+with each row representing one measurement and each column representing one delay.
+如前所述，上述方程假设在一个站点的测量是在完全相同的物理点进行的。然而，如图 4所示，每
+个站点都远离单个物理点。为了获得延迟，我们使用 FPGA - DSP平台实现了一个定制的光时域反
+射仪 (OTDR)。一个连续波激光器由一个 5 ns脉冲进行幅度调制，并注入到系统的所有可能的光纤
+输入端，如图 4中的黑点所示，同时在所有可能的位置测量数字化的检测信号。图 4中灰色阴影表
+示单个注入点的一组这样的路径。我们还包括一个额外的探测器来记录脉冲的发射时间。每对发射
+和检测时间产生系统延迟的一个特定线性组合，通过一个测量矩阵M来捕获，其中每行代表一次
+测量，每列代表一个延迟。
+26
+This system of equations alone was not sufficient to solve independently for all the possible delays (there
+are far too few measurements). Consequently, we built a second matrix C (Calibration) representing only
+the subset of linear combinations of delays required to adjust the various timestamps to relate them all to a
+single calibration point. The problem was thus reduced to finding a linear combination of our measurements
+that yielded each required calibration value, itself a linear combination of the physical delays of the system,
+which can be succinctly represented as solving the system: C = A∗M , where each row of A contains the
+coefficients of the linear combination of measurements required to compute one calibration value. By using
+the same RF paths, clock distribution and ADCs as the synchronization measurements, the delays associated
+with the FPGA-DSP platform are taken into account. This step needs to only be performed once as long as
+the transceiver configuration is not altered. We could combine the various delays to generate the values for
+ΔT cal and ΔTVcal . However, in the actual implementation we simply apply separate correction terms to each
+of the measured values before combining them into Eqn. (19).
+仅这个方程组不足以独立求解所有可能的延迟 (测量数量太少)。因此，我们构建了第二个矩阵 C(校
+准)，它仅表示调整各种时间戳以将它们全部与单个校准点相关联所需的延迟线性组合的子集。因
+此，问题简化为找到我们测量值的一个线性组合，该组合产生每个所需的校准值，该校准值本身是
+系统物理延迟的一个线性组合，可以简洁地表示为求解系统: C = A∗M，其中 A的每一行包含计算
+一个校准值所需的测量线性组合的系数。通过使用与同步测量相同的射频路径、时钟分布和模数转
+换器，考虑了与 FPGA - DSP平台相关的延迟。只要收发器配置不变，这一步只需执行一次。我们
+可以组合各种延迟来生成 ΔT cal 和 ΔTVcal 的值。然而，在实际实现中，我们只是在将它们组合到式
+(19)之前，对每个测量值应用单独的校正项。
+Note that these delays can change with time. In particular, environmentally-induced phase noise due to
+temperature fluctuations or vibrations will cause variations in the delay values and can appear as an error in
+clock offset. Fortunately, the impact of environmentally-induced noise on the RF cables and components is
+suppressed by Δfr/fr . The main concern is, therefore, temperature-induced variations in the various ”non-
+reciprocal” fiber optic paths, e.g. a portion of the fiber inside the optical transceivers. (Note that fiber paths
+connecting the transceivers to the free-space optical telescopes are part of the link and thus any variations in
+the delay from these is reciprocal and thus removed.) These non-reciprocal fiber paths are thus minimized in
+length and housed in temperature-controlled aluminum boxes.
+请注意，这些延迟可能会随时间变化。特别是，由温度波动或振动引起的环境相位噪声会导致延迟
+值发生变化，并可能表现为时钟偏移误差。幸运的是，Δfr/fr抑制了环境噪声对射频电缆和组件的
+影响。因此，主要关注点在于各种“非互易”光纤路径中由温度引起的变化，例如光收发器内部的
+一部分光纤。(请注意，连接收发器与自由空间光学望远镜的光纤路径是链路的一部分，因此这些
+路径的延迟变化是互易的，从而被消除。)因此，这些非互易光纤路径的长度被最小化，并放置在
+温度控制的铝盒中。
+In the implementation of the calibration procedure, we do not include the integer number of pulse rep-
+etition periods in the delays between the comb signal and the ADC clock input, which ultimately clocks the
+FPGA sample counter. This delay only affects the value of the sample counter, which takes on an arbitrary
+value at the system boot time. They have no effect for a static situation. With motion, the sub-sample parts of
+these delays domatter. However, as themaximum potential residual uncertainty in the computed clock offset
+is (𝑉/𝑐) ∗ 5 ns = 0.4fs for our maximum speed of 24 m/s , we chose to leave them out of the initial calibration.
+As shown in Section V.B, the system operated below this maximum bias value and thus we could not see this
+27
+contribution. For systems operating at speeds greater than 60 m/s , these delays must be coarsely calibrated
+to avoid the residual uncertainty exceeding 1 fs.
+在实施校准程序时，我们在梳状信号与最终为 FPGA采样计数器提供时钟的 ADC时钟输入之间的
+延迟中不包括脉冲重复周期的整数倍。此延迟仅影响采样计数器的值，该值在系统启动时为任意值。
+对于静态情况，它们没有影响。在有运动的情况下，这些延迟的子采样部分确实很重要。然而，由于
+对于我们的最大速度 24 m/s，计算出的时钟偏移中的最大潜在残余不确定性为 (𝑉/𝑐) ∗ 5 ns = 0.4fs
+，我们选择在初始校准中忽略它们。如第五节 B部分所示，系统在该最大偏差值以下运行，因此我
+们看不到这种影响。对于运行速度大于 60 m/s的系统，必须对这些延迟进行粗略校准，以避免残
+余不确定性超过 1飞秒。
+As discussed inAppendixA, to avoidDoppler-systematics, wemust also compensate for the electrical dis-
+persion in the detection chain. To estimate the required compensation filters, the system’s electrical impulse
+response was measured by injecting pulses from an external frequency comb at a highly offset repetition rate
+to create occasional impulses (single-point interferograms). This optical injection technique of ultra-short
+pulses required no modification of the RF path, ensuring that all synchronization measurements used the
+identical RF signal path as the one seen by the interference signal.
+如附录 A中所讨论的，为了避免多普勒系统误差，我们还必须补偿检测链中的电色散。为了估计所
+需的补偿滤波器，通过以高度偏移的重复率从外部频率梳注入脉冲来测量系统的电脉冲响应，以产
+生偶尔的脉冲 (单点干涉图)。这种超短脉冲的光注入技术无需修改射频路径，确保所有同步测量使
+用与干涉信号所见相同的射频信号路径。
+In the case of our ”Doppler simulator” rail, an additional calibration step must be performed to compute
+the initial distance from the remote andmaster clocks to the retroreflector, i.e. c−1 [ LA − LB] = c−1 [ LA (0) − LB (0)]
+. This distance needs to be known to 30 cm to achieve 100 as timing and was determined in the same OTDR
+measurement as described above.
+在我们的“多普勒模拟器”导轨的情况下，必须执行额外的校准步骤来计算从远程时钟和主时钟到
+后向反射器的初始距离，即 c−1 [ LA − LB] = c−1 [ LA (0) − LB (0)]。为了实现 100的定时精度，需要
+知道该距离到 30 cm，并且该距离是在与上述相同的光时域反射仪 (OTDR)测量中确定的。
+IV. Experimental implementation and testbed
+四、实验实现与测试平台
+Sections II provides a high-level view of the system with more details of the optical system given in Refs.
+[2-4,28]. Here, we highlight themodifications required to suppress themotion-related effects by the necessary
+three-four orders of magnitude. First, we physically altered the optical transceivers of Refs. [2-4,28] to reduce
+the dispersion and therefore the delay-Doppler coupling. In addition, as noted above, there was significant
+ancillary calibration hardware and firmware developed for the calibration. Second, while nearly invisible in
+the schematics of Figs. 2 and 4, the digital signal processing required a new architecture. We now use a much
+more flexible combination of an FPGA and a DSP to implement the equations derived in the previous section
+in real time at a 2-kHz update rate, thereby enabling real-time synchronization between remote sites with a
+28
+10-100 Hz effective bandwidth. Third, we discuss operation of the free-space link with either a rapidly swept
+rail-mounted retroreflector or with a quadcopter-mounted retroreflector.
+第二节提供了系统的高级视图，参考文献 [2 - 4,28]中给出了光学系统的更多细节。在这里，我们强
+调了将与运动相关的影响抑制必要的三到四个数量级所需的修改。首先，我们对参考文献 [2 - 4,28]
+中的光收发器进行了物理改造，以减少色散，从而减少延迟 -多普勒耦合。此外，如上所述，为校
+准开发了大量辅助校准硬件和固件。其次，虽然在图 2和图 4的原理图中几乎不可见，但数字信号
+处理需要一种新架构。我们现在使用 FPGA和 DSP的更灵活组合，以 2 kHz的更新速率实时实现
+上一节中推导的方程，从而实现具有 10 - 100 Hz有效带宽的远程站点之间的实时同步。第三，我们
+讨论了使用快速扫描的导轨安装后向反射器或四轴飞行器安装后向反射器的自由空间链路的操作。
+IV.A Optical Transceivers
+四、A光收发器
+Figure 7: Measured time shift in the interferogram position as a function of Doppler shift, both without
+dispersion compensating fiber (DCF) and with DCF. The improvement with the addition of DCF is evident in
+the factor of 50 reduction in y-axis between the top and bottom plots. It is evident in the latter computation
+that a simple linear compensation for the delay-Doppler coupling is insufficient to maintain fs-level timing.
+图 7:干涉图位置的测量时间偏移作为多普勒频移的函数，分别在没有色散补偿光纤 (DCF)和有色
+散补偿光纤的情况下。添加 DCF后的改进在上下图之间 y轴减小 50倍中很明显。在后一种计算中
+很明显，对延迟 -多普勒耦合的简单线性补偿不足以维持飞秒级定时。
+The optical transceivers at each site are very similar to that of Refs. [2,28]. However, unlike the case of
+a slowly-varying link, the total optical dispersion must be minimized to mitigate the delay-Doppler coupling
+as described in Section III.A.3. Specifically, the local comb pulse train needs to experience close to the same
+dispersion as the incoming pulse train in order to avoid the largest delay-Doppler systematic of magnitude,
+(fr/Δfr) 2𝜋𝑣cΔ𝛽 Combs
+2 V/c . To this end, we add polarization-maintaining dispersion compensating fiber (DCF)
+at the output of each site’s transceiver. This fiber is in the common path of both combs B andX. It compensates
+for the dispersion accumulated in the fiber optic paths from the transceivers to the free-space optical terminals
+29
+and to the Doppler simulator. The home-built DCF module had a 4-dB insertion loss, but the low insertion
+loss (1.5dB) of the free-space optical terminals [20] still enabled operation at 4 km . (Lower loss DCFmodules
+are also commercially available.) Figure 7shows the delay-Doppler coupling in terms of systematic time shift
+of the extracted interferogram peak location versus Doppler shift, both before and after the insertion of the
+DCFmodule. TheDCFmodule reduced the delay-Doppler coupling by a factor of 30 . As the effects of second-
+order dispersion, Δ𝛽 Combs
+2 , is minimized, it is clear from Fig. 7 that higher order dispersion effects must be
+considered. To counteract systematics from all dispersion effects and to avoid further calibrations associated
+with this effect, we perform a two-dimensional search of the cross-ambiguity function. This approach is
+discussed in Appendix A. Figure 8 compares the cross-ambiguity function before and after the insertion of
+the DCF.
+每个站点的光收发器与参考文献 [2,28]中的非常相似。然而，与慢变链路的情况不同，必须将总
+光色散降至最低，以减轻第三节 A.3中所述的延迟 -多普勒耦合。具体而言，本地梳状脉冲序列需
+要经历与入射脉冲序列几乎相同的色散，以避免幅度为 (fr/Δfr) 2𝜋𝑣cΔ𝛽 Combs
+2 V/c的最大延迟 -多普
+勒系统误差。为此，我们在每个站点收发器的输出端添加了保偏色散补偿光纤 (DCF)。该光纤位于
+梳状信号 B和 X的公共路径中。它补偿了从收发器到自由空间光终端以及到多普勒模拟器的光纤
+路径中积累的色散。自制的 DCF模块具有 4dB的插入损耗，但自由空间光终端 [20]的低插入损耗
+(1.5dB)仍能在 4 km下运行。(市场上也有更低损耗的 DCF模块。)图 7显示了在插入 DCF模块之
+前和之后，提取的干涉图峰值位置的系统时间偏移与多普勒频移之间的延迟 -多普勒耦合。DCF模
+块将延迟 -多普勒耦合降低了 30倍。由于二阶色散 Δ𝛽 Combs
+2 的影响降至最低，从图 7中可以明显看
+出必须考虑高阶色散效应。为了抵消所有色散效应的系统误差并避免与此效应相关的进一步校准，
+我们对互模糊函数进行二维搜索。此方法在附录 A中讨论。图 8比较了插入 DCF之前和之后的互
+模糊函数。
+Figure 8: Delay-Doppler coupling. The specific waveform dispersion causes coupling between the clos-
+ing velocity (Doppler shift) and the measured arrival time of the interferogram as recorded before and after
+the insertion of the DCF. (a) High differential dispersion, Δ𝛽 Combs
+2 , leads to a chirped interferogram (top
+figure) and a large delay-Doppler coupling as illustrated by the cross-ambiguity function (bottom figure). The
+amplitude of the cross-ambiguity function is shown on an arbitrary linear scale with warmer colors indicat-
+30
+ing higher intensity (greater correlation). (b) Low differential dispersion achieved through the insertion of
+dispersion compensating fiber reduces the interferogram chirp (top figure) and the delay-Doppler coupling
+(bottom figure). A vertical line would reflect zero delay-Doppler coupling.
+图 8:延迟 -多普勒耦合。特定波形色散会导致闭合速度 (多普勒频移)与干涉图的测量到达时间之间
+的耦合，如在插入 DCF之前和之后所记录的那样。(a)高差分色散 Δ𝛽 Combs
+2 会导致啁啾干涉图 (上
+图)以及如图互模糊函数 (下图)所示的大延迟 -多普勒耦合。互模糊函数的幅度以任意线性比例显
+示，颜色越暖表示强度越高 (相关性越大)。(b)通过插入色散补偿光纤实现的低差分色散减少了干
+涉图啁啾 (上图)和延迟 -多普勒耦合 (下图)。一条垂直线将反映零延迟 -多普勒耦合。
+IV.B Digital Signal Processing
+IV.B数字信号处理
+The real-time digital signal processing enables all processing steps, from initial interferogram detection
+to clock offset computation, to occur within a single interferogram period, 1/Δfr ∼ 500𝜇s . The computed
+clock offset is then fed to a Kalman-filter-based loop filter to allow for feedback to comb Bwith a synchroniza-
+tion bandwidth of 10 − 100 Hz . Here, we provide more details on the implementation of the digital signal
+processing with a high-level view of the signal processing on site B captured in Figure 9. The digital signal
+processor (DSP) is a 1.25 GHz multicore DSP with hardware floating-point support, running a bare-metal ap-
+plication. It interfaces with the Field Programmable Gate Array (FPGA), which is a Virtex 7 XC7VX485T [29]
+and contains 486k logic cells and 2.8k dedicated hardware multipliers running at 200-MHz clock rate.
+实时数字信号处理使得从初始干涉图检测到时钟偏移计算的所有处理步骤都能在单个干涉图周期
+1/Δfr ∼ 500𝜇s内完成。然后，将计算出的时钟偏移馈送到基于卡尔曼滤波器的环路滤波器，以便以
+10− 100 Hz的同步带宽反馈到梳状信号 B。在此，我们提供关于数字信号处理实现的更多细节，并
+以图 9中捕获的站点 B上的信号处理高级视图进行说明。数字信号处理器 (DSP)是一个具有硬件浮
+点支持的 1.25GHz多核 DSP，运行裸机应用程序。它与现场可编程门阵列 (FPGA)接口，该 FPGA
+是 Virtex 7 XC7VX485T [29]，包含 486k逻辑单元和 2.8k专用硬件乘法器，以 200MHz时钟速率运
+行。
+From the comb-based system, we detect three heterodyne signals corresponding to the three series of
+interferograms, two on the master site and one on the remote site. All three heterodyne signals are low-pass
+filtered before digitization by the ADC at a 200 MHz sampling rate. The time series of the heterodyne signals
+then passes through a wideband digital filter, which compensates for the electrical dispersion (see Section
+III.B.3), and then a Hilbert-transform filter. When the amplitude of the Hilbert-filtered signal is above a given
+threshold, the processor passes a short data window (512 samples) around the peak to the DSP for further
+processing. based on an FFT algorithm along a grid defined by a few initial velocity guesses and then a fine
+search based on the Nelder-Mead (downhill simplex) method [30].
+31
+在基于梳状波的系统中，我们检测到与三组干涉图相对应的三个外差信号，其中两个在主站点，一
+个在远程站点。在由模数转换器 (ADC)以 200 MHz采样率进行数字化之前，所有三个外差信号都
+经过了低通滤波。然后，外差信号的时间序列通过一个宽带数字滤波器，该滤波器补偿电色散 (见第
+三节 B.3)，接着通过一个希尔伯特变换滤波器。当希尔伯特滤波后的信号幅度高于给定阈值时，处
+理器会将峰值周围的一个短数据窗口 (512个样本)传递给数字信号处理器 (DSP)进行进一步处理。
+基于由一些初始速度猜测定义的网格上的快速傅里叶变换 (FFT)算法，然后基于Nelder-Mead(下山
+单纯形)方法 [30]进行精细搜索。
+Figure 9: (a) Signal processing on Site B. The heterodyne detection between the incoming comb X and
+local comb B yields the series of interferograms (blue trace). After digitization and filtering, the signal proces-
+sor extracts the timestamps using a cross-ambiguity function (CAF) search, as described in Appendix A. The
+coherent communication channel detects the heterodyne signal between the local cw laser and transmitted
+cw laser. As discussed in Ref. [22], it generates both the timestamps for the communication-based O-TWTFT,
+labelled {T̃AA, T̃AB, T̃BB, T̃BA} , and transmits the timestamps recorded on site A via data packets to site B. The
+signal processor computes the clock offset from the equations given in Section III. A Kalman-filter-based loop
+filter then applies the necessary feedback to comb B via a Direct Digital Synthesizer (DDS). (b) Image of the
+signal processor that uses an 8-core digital signal processor (DSP) and field programmable gate array (FPGA).
+(c) Image of the optical transceiver at site B. CAF: cross-ambiguity function; IGM: interferogram
+32
+图 9:(a)站点 B上的信号处理。输入梳状波 X与本地梳状波 B之间的外差检测产生了一系列干涉图
+(蓝色轨迹)。经过数字化和滤波后，信号处理器使用附录 A中所述的互模糊函数 (CAF)搜索来提
+取时间戳。相干通信信道检测本地连续波 (cw)激光器与发射的 cw激光器之间的外差信号。如参
+考文献 [22]中所讨论的，它既生成用于基于通信的光时分波长变换 (O-TWTFT)的时间戳，标记为
+{T̃AA, T̃AB, T̃BB, T̃BA}，又通过数据包将在站点 A记录的时间戳传输到站点 B。信号处理器根据第三
+节给出的方程计算时钟偏移。然后，基于卡尔曼滤波器的环路滤波器通过直接数字合成器 (DDS)向
+梳状波 B施加必要的反馈。(b)使用 8核数字信号处理器 (DSP)和现场可编程门阵列 (FPGA)的信
+号处理器的图像。(c)站点 B上的光收发器的图像。CAF:互模糊函数；IGM:干涉图
+The DSP determines the precise timestamp, according to the local ADC clock, corresponding to each
+interferogram peak. For the interferograms between comb A and X, we use a simple matched-filter-based
+extraction of the timestamp, as discussed in Figure 6. For the interferograms between comb B and X, we use
+the more complicated cross-ambiguity function (CAF) search as discussed in Appendix A. To accomplish this
+search in realtime, we implement first a coarse search
+DSP根据本地 ADC时钟确定与每个干涉图峰值相对应的精确时间戳。对于梳状波 A和 X之间的干
+涉图，我们使用如图 6中所讨论的基于简单匹配滤波器的时间戳提取方法。对于梳状波 B和 X之
+间的干涉图，我们使用附录 A中所讨论的更复杂的互模糊函数 (CAF)搜索。为了实时完成此搜索，
+我们首先进行一次粗搜索
+The detection of an interferogram also triggers the protocol to initiate a communication-based TWTFT
+measurement and the subsequent transmission of those data and the comb timing data from site A to site B.
+Thus, the communication-based TWTFTdata are also updated at a rate ofΔfr . Each site takes turns at sending
+their own PRBS signal to generate these timestamps, {𝑇𝐴𝐴, 𝑇𝐴𝐵, 𝑇𝐵𝐵, 𝑇𝐵𝐴} , as discussed in Appendix B and
+Ref. [22]., after which the communications link transmits the four timestamps from site A, T̃AA, T̃BA, kBx and
+kAx to site B.
+干涉图的检测还会触发协议启动基于通信的 TWTFT测量，并随后将这些数据以及梳状波定时数据
+从站点 A传输到站点 B。因此，基于通信的 TWTFT数据也以 Δfr 的速率更新。如附录 B和参考
+文献 [22]中所讨论的，每个站点轮流发送自己的伪随机二进制序列 (PRBS)信号以生成这些时间戳，
+{𝑇𝐴𝐴, 𝑇𝐴𝐵, 𝑇𝐵𝐵, 𝑇𝐵𝐴}，之后通信链路将来自站点 A, T̃AA, T̃BA, kBx和 kAx的四个时间戳传输到站点 B。
+The processor on the remote site then aggregates all the observations into short circular buffers in order
+to handle the asynchronous data streams, allow interpolation operations (e.g. Eqn. (12)), and ensure that
+all observations are recent enough to calculate a clock offset. The timestamps are all offset by the calibrated
+transceiver delays, as discussed in Section III.B.3, in order to relate all observations to a common reference
+point at each site. While each observation stream is nominally sampled at a rate ofΔfr ≈ 2kHz , random signal
+fades lead to missing timestamps. However, a single clock time offset requires a full set of timestamps from
+both the heterodyne comb measurement and communication-based O-TWTFT. Furthermore, the velocity
+estimation (Eq. (18)) requires three nearly consecutive data points. Therefore, before calculation of a time
+offset, we verify that all data is within a 2 ms time window. The calculated clock offset is then passed to the
+Kalman filter, whose phase estimate is passed to a proportional-integral loop filter that adjusts the remote
+comb.
+33
+远程站点的处理器随后将所有观测值聚合到短循环缓冲区中，以处理异步数据流，进行插值运算
+(例如公式 (12))，并确保所有观测值足够新，以便计算时钟偏移。如第三节 B.3所述，时间戳都通过
+校准后的收发器延迟进行了偏移，以便将所有观测值与每个站点的公共参考点相关联。虽然每个观
+测流的标称采样率为 Δfr ≈ 2kHz，但随机信号衰落会导致时间戳缺失。然而，单个时钟时间偏移需
+要来自外差梳状测量和基于通信的 O-TWTFT的完整时间戳集。此外，速度估计 (公式 (18))需要三
+个几乎连续的数据点。因此，在计算时间偏移之前，我们会验证所有数据是否在 2 ms时间窗口内。
+然后将计算出的时钟偏移传递给卡尔曼滤波器，其相位估计传递给一个比例积分环路滤波器，该滤
+波器会调整远程梳状信号。
+IV.C Free-space optical link, Quadcopter, and Doppler simulator
+IV.C自由空间光链路、四轴飞行器和多普勒模拟器
+In the absence of a moving clock, we employed two different methods of generating a time-varying link
+both of which mimic time-transfer via moving, intermediate clock site. (See Figure 1).
+在没有移动时钟的情况下，我们采用了两种不同的方法来生成随时间变化的链路，这两种方法都模
+拟了通过移动的中间时钟站点进行时间传递的过程。(见图 1)
+Figure 10: (a) Schematic of the Doppler-simulator. The corner cube is on a 2-meter long rail. This 6-pass
+design allows for bi-directional propagation, effective displacements of 24 m and effective speeds of 25 m/s .
+(b) Detailed schematic of coupling to quadcopter-mounted-retroreflector.
+图 10:(a)多普勒模拟器的示意图。角反射器位于 2米长的轨道上。这种 6次通过的设计允许双向传
+播，有效位移为 24 m，有效速度为 25 m/s。(b)与安装在四轴飞行器上的后向反射器耦合的详细
+示意图。
+The Doppler simulator rail is shown in Fig. 10a and consists of a retroreflector mounted on a cart that
+travels back and forth across a 2-m long rail by a belt-and-pulley and programmable servo motor. As shown,
+the signals are polarization multiplexed to allow for bi-directional operation and to multiply the path length
+34
+by 12, giving effective displacements of 24 meters and closing velocities of up to ±24 m/s . The motion was
+programmed for approximate constant velocity, other than the brief deceleration/acceleration at the turn-
+around points. The inevitable cross-talk between polarizations causes spurious back reflections. However,
+these back reflections can usually be rejected in the time domain given the pulsed nature of the signals via a
+windowing operation. The Doppler simulator rail is used in series with the existing 0-4 km free-space link.
+多普勒模拟器轨道如图 10a所示，由安装在小车上的后向反射器组成，小车通过皮带和滑轮以及可
+编程伺服电机在 2米长的轨道上来回移动。如图所示，信号进行了偏振复用，以实现双向操作，并
+将路径长度乘以 12，从而得到 24米的有效位移和高达 ±24 m/s的闭合速度。除了在折返点的短暂
+减速/加速外，运动被编程为近似匀速。偏振之间不可避免的串扰会导致虚假的后向反射。然而，鉴
+于信号的脉冲性质，通常可以通过加窗操作在时域中抑制这些后向反射。多普勒模拟器轨道与现有
+的 0 - 4公里自由空间链路串联使用。
+The Doppler simulator allowed for repeated testing but had limited displacement. For more realistic
+conditions, we mounted a retroreflector onto a quadcopter, which was flown directly towards and away from
+the clocks at effective closing velocities of up to ±20 m/s and over displacements of 500 meters. Flight re-
+strictions at the test site prevented longer flight paths. In previous static demonstrations (as well as for the
+Doppler simulator), we had created a folded freespace link by placing a flat mirror at the far point. Here, we
+effectively replace that flat mirror with a retroreflector to minimize the pointing requirements on the quad-
+copter. As a consequence, the free-space link is folded onto itself, thus a single tracking terminal is needed,
+and we use polarization multiplexing of the two-way optical signals to maintain bi-directionality. In transi-
+tioning to this configuration, a new full OTDR-based calibration was not performed and thus the calibration
+of several transceiver delays was not as precise leading to a slight degradation in performance. As described
+in Ref. [31], the tracking terminal follows the quadcopter by feedback to a gimbal based on image processing
+from a bore-sighted CMOS camera that detects the retroreflected light of an 850-nm LED beacon.
+多普勒模拟器允许进行重复测试，但位移有限。为了实现更真实的条件，我们将一个后向反射器安
+装到四轴飞行器上，四轴飞行器以高达 ±20 m/s的有效闭合速度直接飞向和远离时钟，位移超过
+500米。测试场地的飞行限制阻止了更长的飞行路径。在之前的静态演示中 (以及对于多普勒模拟
+器)，我们通过在远点放置一个平面镜创建了一个折叠的自由空间链路。在这里，我们有效地用一
+个后向反射器代替了那个平面镜，以最小化对四轴飞行器的指向要求。因此，自由空间链路自身折
+叠，因此只需要一个跟踪终端，并且我们使用双向光信号的偏振复用来保持双向性。在过渡到这种
+配置时，没有进行基于OTDR的新的完整校准，因此几个收发器延迟的校准不够精确，导致性能略
+有下降。如参考文献 [31]所述，跟踪终端通过基于来自瞄准的 CMOS相机的图像处理反馈到万向
+节来跟踪四轴飞行器，该相机检测 850纳米 LED信标的后向反射光。
+V. Results
+V.结果
+V.A Time Synchronization
+V.A时间同步
+35
+Here, we present results from the full time synchronization of sites A and B. The signal processor at site
+B returns the computed clock offset from the O-TWTFT data, the estimated instantaneous closing velocity,
+and estimated instantaneous time-of-flight. For verification data, it also samples the out-of-loop clock offset
+continuously. We then have two different measures of the clock time offset: (i) the O-TWTFT computed
+time offset, which is only available in the absence of signal fades, and (ii) the verification data for the clock
+offset, which is available at all times including during fades and during the subsequent re-synchronization.
+Both are available at a 2-kHz update rate. Typically, we only show the verification data as it is an ”out-of-
+loop” measurement as opposed to the computed O-TWTFT clock offset, which is ”in-loop” in the sense it
+must be driven to zero by the overall synchronization feedback. Figure 11a shows one-second of ”out-of-
+loop” verification data for the clock offset when the system is operated with the Doppler simulator at effective
+±24 m/s relative velocities in series with the 4-km turbulent air path. The feedback to the remote clock at site
+B was set to a synchronization bandwidth of 10 Hz , giving the clear shoulder in the timing power spectral
+density (PSD) of Fig. 11b.
+在此，我们展示了站点 A和 B的全时同步结果。站点 B的信号处理器返回从 O-TWTFT数据计算
+出的时钟偏移、估计的瞬时闭合速度和估计的瞬时飞行时间。对于验证数据，它还会持续采样环路
+外时钟偏移。然后，我们有两种不同的时钟时间偏移测量方法:(i) O-TWTFT计算的时间偏移，仅在
+没有信号衰落时可用；(ii)时钟偏移的验证数据，在所有时间都可用，包括衰落期间和随后的重新
+同步期间。两者均以 2 kHz的更新速率提供。通常，我们只显示验证数据，因为它是“环路外”测
+量，与计算出的 O-TWTFT时钟偏移相反，后者是“环路内”的，因为它必须通过整体同步反馈驱
+动为零。图 11a显示了系统在有效±24 m/s相对速度下与 4公里湍流空气路径串联运行多普勒模拟
+器时，一秒钟的“环路外”时钟偏移验证数据。对站点 B远程时钟的反馈设置为 10 Hz的同步带宽，
+在图 11b的定时功率谱密度 (PSD)中给出了清晰的肩部。
+Because the link included a 4-km turbulent air path, there are also signal fades of a few millisecond du-
+ration which there is no O-TWTFT data. In figure 11a, we indicate these periods by the blue data points.
+Since they are short, the use of the Kalman filter effectively maintains synchronization. In general, we dis-
+tinguish between periods of active synchronization, when there is valid O-TWTFT data over the link, and
+periods without active synchronization, when there has been a long signal fade and therefore no O-TWTFT
+data. For the typically short signal fades, such as those evident in Figure 11a, we still consider the system
+actively synchronized. However, if the signal-fade is of long duration (with respect to the inverse overall feed-
+back bandwidth) then we consider the remote site free-running. Given the current bandwidths, we consider
+the system ”actively synchronized” if the signal fades are less than 20-ms in duration. Therefore, when we
+report time deviation or other quantities during active synchronization, we mask out the period of the signal
+fade and re-acquisition for fades greater than 20-ms duration.
+由于链路包括 4公里的湍流空气路径，也存在持续几毫秒的信号衰落，此时没有 O-TWTFT数据。
+在图 11a中，我们用蓝色数据点表示这些时间段。由于它们很短，卡尔曼滤波器的使用有效地保持
+了同步。一般来说，我们区分主动同步期 (当链路上有有效的 O-TWTFT数据时)和无主动同步期
+(当出现长时间信号衰落且因此没有 O-TWTFT数据时)。对于通常较短的信号衰落，如图 11a中明
+显的那些，我们仍认为系统处于主动同步状态。然而，如果信号衰落持续时间较长 (相对于整体反
+馈带宽的倒数)，那么我们认为远程站点处于自由运行状态。鉴于当前带宽，如果信号衰落持续时
+间小于 20毫秒，我们认为系统“处于主动同步状态”。因此，当我们报告主动同步期间的时间偏差
+或其他量时，对于持续时间大于 20毫秒的衰落，我们会屏蔽信号衰落和重新获取的时间段。
+36
+Figure 11: (a) Out-of-loop clock offset sampled continuously (light blue) and only during active synchro-
+nization (grey dots) at the full∼ 2kHz sampling rate over a 4-km open air path and at a 24 m/s effective speed
+by use of the Doppler simulator. (c) Timing power spectral density (PSD) from the data in (a).
+图 11:(a)通过使用多普勒模拟器，在 4公里开放空气路径上以 24米/秒的有效速度，以完整的∼ 2kHz
+采样率连续采样 (浅蓝色)并仅在主动同步期间采样 (灰色点)的环路外时钟偏移。(c) (a)中数据的
+定时功率谱密度 (PSD)。
+Figure 12a presents a longer 10-s data set acquired with the Doppler simulator in series with the 4-km
+turbulent open-air path. As expected, at the full 2 kHz sampling rate, the in-loop computed O-TWTFT clock
+offset is noisier than the out-of-loop verification data because the optimized feedback bandwidth of 10 Hz
+effectively smooths the clock offset. (In other words, for timescales shorter than 0.1 s , the timing follows
+the local optical oscillator.) However, its average value is zero since the system is phase-locked. Because of
+turbulence across the 4-km air path, there are many fades during even this brief data set, indicated by the
+blue regions in the out-of-loop clock offset. For several of the longer duration fades, the out-of-loop clock
+offset shows both the random, slow walk-off in the clock time offset followed by re-synchronization. The
+velocity estimate has an uncertainty of 1.2 mm/sec for the full rate data (2kHz) due to the white noise on the
+timestamps from which it is computed. This uncertainty drops to 250𝜇m/sec in just tens of milliseconds of
+averaging.
+图 12a展示了使用多普勒模拟器与 4公里湍流开放空气路径串联获取的更长的 10秒数据集。正如
+预期的那样，在完整的 2 kHz采样率下，环路内计算的 O-TWTFT时钟偏移比环路外验证数据更嘈
+杂，因为 10 Hz的优化反馈带宽有效地平滑了时钟偏移 (换句话说，对于短于 0.1 s的时间尺度，定
+时跟随本地光振荡器)。然而，由于系统是锁相的，其平均值为零。由于 4公里空气路径上的湍流，
+即使在这个简短的数据集中也有许多衰落，由环路外时钟偏移中的蓝色区域表示。对于一些持续时
+间较长的衰落，环路外时钟偏移显示了时钟时间偏移中的随机、缓慢偏离，随后是重新同步。由于
+计算速度估计所依据的时间戳上的白噪声，全速率数据 (2kHz)的速度估计不确定性为 1.2 mm/sec
+。在仅几十毫秒的平均时间内，这种不确定性降至 250𝜇m/sec。
+Figure 12b presents the out-of-loop clock offset for operationwith theDoppler simulator at±24 m/s effec-
+tive closing velocities over varying open-air paths of 0,2, and 4 km for a 1200-s durationmeasurement. In addi-
+tion, it presents data for zero velocity over a shorted (0-km) path. The standard deviations are 0.98fs, 1.0fs, 1.2fs
+, and 0.81fs , respectively. The slightly increased standard deviations are consistent with, and attributed to, an
+37
+increased number of signal fades over the longer air paths rather than systematic velocity-dependent effects.
+The slow wander in the out-of-loop time offset evident in these data is dominated by temperature-induced
+variations in the path length of the optical fiber connecting the two sites to provide the verification time offset
+signal.
+图 12b展示了在多普勒模拟器上，以 ±24 m/s有效闭合速度运行时，在 0、2和 4 km等不同露天路
+径上进行 1200秒持续时间测量的环路外时钟偏移。此外，它还展示了在短路 (0公里)路径上零速
+度的数据。标准差分别为 0.98fs, 1.0fs, 1.2fs和 0.81fs。标准差略有增加与较长空气路径上信号衰落
+次数增加一致，且归因于此，而非与速度相关的系统效应。这些数据中明显的环路外时间偏移的缓
+慢漂移主要由连接两个站点以提供验证时间偏移信号的光纤路径长度的温度诱导变化主导。
+Figure 12: (a) Clock synchronization with the Doppler simulator operated at its maximum ±24 m/s
+speed. The plot shows the instantaneous closing velocity (dark blue) as the retroreflector cycles back and
+forth on the Doppler simulator rail, the in-loop computed O-TWTFT clock offset (purple dots) and the out-of-
+loop verification clock offset during periods of active synchronization (grey dots) and across signal fades (light
+blue line). (b) Out-of-loop measured clock offset during periods of active synchronization for the following
+conditions: V = 0 m/s and L = 0 km, V = ±24 m/s and L =0 km, V=±24 m/s and L=2 km, V=±24 m/s and
+L=4 km. All data is at the full 2 kHz sampling rate.
+图 12:(a)与以最大±24 m/s速度运行的多普勒模拟器的时钟同步。该图显示了随着后向反射器在多
+普勒模拟器轨道上来回循环的瞬时闭合速度 (深蓝色)、环路内计算的 O-TWTFT时钟偏移 (紫色点)
+以及在主动同步期间 (灰色点)和跨越信号衰落期间 (浅蓝色线)的环路外验证时钟偏移。(b)在以下
+条件下主动同步期间测量的环路外时钟偏移: V = 0 m/s和 L = 0 km, V = ±24 m/s以及 L =0公里，
+V = ±24米/秒和 L = 2公里，V = ±24米/秒和 L = 4公里。所有数据均以 2 kHz的全采样率采集。
+38
+Figure 13 shows a similar data set but for three passes of the quadcopter-mounted retroreflector The sig-
+nal fades here can sometimes have long duration due to the challenges of coupling light into the single-mode
+fiber while tracking the moving quadcopter, rather than the effects of atmospheric turbulence. The standard
+deviation of the clock offset during active synchronization is 3.7 fs representing a slight degradation in perfor-
+mance from that of the Doppler simulator. We attribute this degradation to the increased measurement noise
+due to lower return powers and frequent signal fades, as well as the less precise delay calibration. Figure 13
+includes expanded views of the clock offset during periods of active synchronization but that include short
+signal fades. The significant control effort to re-acquire synchronization after a long duration fades is clearly
+evident in the lower rightmost panel, which exhibits ∼ 100fs clock excursion.
+图 13展示了一个类似的数据集，但针对安装在四轴飞行器上的后向反射器的三次飞行。由于在跟
+踪移动的四轴飞行器时将光耦合到单模光纤的挑战，这里的信号衰落有时可能持续很长时间，而不
+是大气湍流的影响。主动同步期间时钟偏移的标准差为 3.7飞秒，这表示性能比多普勒模拟器略有
+下降。我们将这种下降归因于由于较低的返回功率和频繁的信号衰落导致的测量噪声增加，以及不
+太精确的延迟校准。图 13包括主动同步期间时钟偏移的放大视图，但包括短信号衰落。在最右下
+角的面板中，长时间衰落之后重新获取同步所需的显著控制努力清晰可见，该面板展示了 ∼ 100fs
+时钟偏移。
+Figure 13: Clock synchronization during flight of quadcopter. Top Panel: Three passes of the quadcopter
+showing the instantaneous closing velocity (blue) and out-of-loop clock offset during active synchronization
+(grey dots). Bottom Panels: Expanded views containing continuously sampled clock offset (light blue) as well
+as only during active synchronization (grey dots) showing clock walk-off during signal fades and synchro-
+nization re-acquisition.
+图 13:四轴飞行器飞行期间的时钟同步。上图:四轴飞行器的三次飞行，显示了瞬时闭合速度 (蓝色)
+和主动同步期间的环路外时钟偏移 (灰色点)。下图:放大视图，包含连续采样的时钟偏移 (浅蓝色)
+以及仅在主动同步期间 (灰色点)，显示信号衰落期间的时钟失步和同步重新获取。
+39
+Ref. [16] provides a statistical analysis of these results in terms of a Time Deviation and Modified Allan
+Deviation for both the Doppler simulator and quadcopter. V.B Velocity-Dependent Bias
+参考文献 [16]针对多普勒模拟器和四轴飞行器，根据时间偏差和修正阿伦偏差对这些结果进行了
+统计分析。V.B速度相关偏差
+Figure 14: Time series of closing velocity and clock offset for operation of the Doppler simulator in series
+with a (a) 0 km ,(b) 2 km , and (c) 4 km open air path. Here, to evaluate any residual velocity-dependent
+bias independent of feedback dynamics associated with signal fades, the clocks are phase-locked via the ver-
+ification data and the reported clock offset is computed via the O-TWTFT signals. The clock offset data is
+resampled to 10 Hz . (d-e) Clock offset vs closing velocity (grey circles) for the 0 km, 2 km , and 4 km paths
+of (a)-(c). The red dashed line is a quadratic fit to the data which is used to estimate any residual bias.
+图 14:与 (a) 0 km、(b) 2 km和 (c) 4 km露天路径串联运行的多普勒模拟器的闭合速度和时钟偏移
+的时间序列。这里，为了评估与信号衰落相关的反馈动态无关的任何剩余速度相关偏差，通过验证
+数据对时钟进行锁相，并通过O-TWTFT信号计算报告的时钟偏移。时钟偏移数据重新采样为 10 Hz
+。(d - e) (a) - (c)中 0 km, 2 km和 4 km路径的时钟偏移与闭合速度 (灰色圆圈)。红色虚线是对数据
+的二次拟合，用于估计任何剩余偏差。
+Figure 14 summarizes an analysis to quantify any velocity-dependent bias based on data acquired with
+the Doppler simulator at effective relative velocities from 0 to ±24 m/s and a freespace path length of 0,2 or
+4 km . As discussed below, we find no bias to within 330 as uncertainty for relative velocities up to ±24 m/s .
+图 14总结了一项分析，该分析基于使用多普勒模拟器在有效相对速度从 0到 ±24 m/s以及自由空
+间路径长度为 0、2或 4 km时获取的数据，对任何与速度相关的偏差进行量化。如下所述，对于高
+达 ±24 m/s的相对速度，我们发现偏差在 330阿秒的不确定性范围内不存在。
+40
+For these data, we reversed the normal operation of the system. We re-routed the signals so that the
+input to the feedback for the remote clock was the verification clock offset data rather than the clock offset
+computed from the O-TWTFT data. In this way, we avoid the increase in the clock offset noise caused by
+the combination of signal fades and loop dynamics. (We could also have simply locked both sites to the same
+local oscillator and disabled the feedback bandwidth.) This configuration allows us to examine the clock offset
+computed from the O-TWTFT data for any residual velocity-dependent bias without the impact of the loop
+dynamics. The data of Figure 14a exhibit a slow, few-femtosecond wander, but this wander is not correlated
+with velocity. It is attributed to laboratory temperature fluctuations that modulate the length of the fiber optic
+in the verification path. As seen earlier, we do observe an increase in the clock-offset noise for the 2 and 4 km
+path, but again there is no correlation with velocity. It is attributed to reduction in received power due to
+atmospheric turbulence.
+对于这些数据，我们颠倒了系统的正常操作。我们重新路由信号，使得远程时钟反馈的输入是验证
+时钟偏移数据，而不是根据 O - TWTFT数据计算的时钟偏移。通过这种方式，我们避免了信号衰
+落和环路动态相结合导致的时钟偏移噪声增加。(我们也可以简单地将两个站点锁定到同一个本地
+振荡器并禁用反馈带宽。)这种配置使我们能够检查从 O - TWTFT数据计算出的时钟偏移，以确定
+是否存在任何残留的与速度相关的偏差，而不受环路动态的影响。图 14a的数据显示出缓慢的、几
+飞秒的漂移，但这种漂移与速度无关。它归因于实验室温度波动对验证路径中光纤长度的调制。如
+前所述，我们确实观察到 2和 4 km路径的时钟偏移噪声增加，但同样与速度无关。这归因于大气
+湍流导致的接收功率降低。
+Toquantify any residual velocity-dependent bias, we calculated themean of the clock offset versus closing
+velocity by averaging the clock offset over periods of constant velocity from the Doppler simulator. These
+data are given Fig. 14 (d)-(f) for0,2, and 4 km free-space paths, respectively. We then fit these data to the
+quadratic function Δ𝑡 = 𝑐0 + 𝑐1𝑉 + 𝑐2𝑉2 , yielding the red dashed lines of Fig. 14. In the absence of bias,
+the coefficients 𝑐1 and 𝑐2 should be zero. The values returned from these fits are given in Table II. The ’worst’
+case (2 sigma) linear systematic would therefore be 210 as and the ’worst’ case (2 sigma) quadratic systematic
+would therefore be 330 as. Note that a velocity-dependent bias below 330 attoseconds represents orders of
+magnitude suppression of potential sources of error as illustrated in Table I.
+为了量化任何与残余速度相关的偏差，我们通过对多普勒模拟器中恒定速度时间段内的时钟偏移进
+行平均，计算了时钟偏移与闭合速度的平均值。这些数据分别在图 14(d)-(f)中给出，对应于 0、2
+和 4 km条自由空间路径。然后，我们将这些数据拟合到二次函数 Δ𝑡 = 𝑐0 + 𝑐1𝑉 + 𝑐2𝑉2，得到了图
+14中的红色虚线。在没有偏差的情况下，系数 𝑐1 和 𝑐2 应该为零。这些拟合返回的值列于表 II中。
+因此，“最坏”情况 (2σ)的线性系统误差将为 210阿秒，“最坏”情况 (2σ)的二次系统误差将为 330
+阿秒。请注意，如表 I所示，低于 330阿秒的与速度相关的偏差代表了潜在误差源的数量级抑制。
+Table II: Coefficients from weighted quadratic fit of clock offset versus closing velocity.
+表 II:时钟偏移与接近速度的加权二次拟合系数。
+Pathlength [km] C0 [as] C1 [as/(m/s)] C2 [as/(m/s) 2 ]
+0 19 ± 30 4.5 ± 2.1 -0.01 ± 0.14
+2 51 ± 45 -0.5±2.2 -0.26 ± 0.16
+4 -23 ± 65 2.3±2.7 0.07 ± 0.21
+41
+路径长度 [千米] C0 [阿秒] C1 [阿秒/(米/秒)] C2 [阿秒/(米/秒) 2 ]
+0 19 ± 30 4.5 ± 2.1 -0.01 ± 0.14
+2 51 ± 45 -0.5±2.2 -0.26 ± 0.16
+4 -23 ± 65 2.3±2.7 0.07 ± 0.21
+VI. Considerations in Scaling to Higher Velocity and Longer
+六、扩展到更高速度和更长距离时的考虑因素
+Distances
+距离
+There is no clear velocity-dependent limit in either the data of Fig. 12, 13 and 14 or the data of Ref. [16].
+Rather, the short-term noise is due to the timing jitter of the frequency combs and the long term wander is
+due to temperature drifts in the out-of-loop verification fibers. For these data, the Doppler simulator reached
+a maximum speed of 24 m/s and a folded physical displacement of 12 m , while the quadcopter reached a
+maximum speed of 20 m/s and a folded physical displacement of 500 m . At even higher velocities or longer
+displacements, we expect limitations on the synchronization performance to arise due to terms of order V2
+, the presence of accelerations, the limits of the transceiver calibration, and the configuration of the initial
+detection of an interferogram. A number of these effects can be calculated and the equations of Section III
+extended.
+在图 12、13和 14的数据以及参考文献 [16]的数据中，均未发现明显的与速度相关的限制。相反，
+短期噪声是由于频率梳的定时抖动，而长期漂移是由于环外验证光纤中的温度漂移。对于这些数据，
+多普勒模拟器达到了 24 m/s的最大速度和 12 m的折合物理位移，而四轴飞行器达到了 20 m/s的
+最大速度和 500 m的折合物理位移。在更高的速度或更长的位移下，我们预计由于 V2阶项、加速
+度的存在、收发器校准的限制以及干涉图初始检测的配置，同步性能会受到限制。其中一些影响可
+以计算出来，并扩展第三节的方程。
+For example, we can consider the impact of acceleration. While the limits due to acceleration were not
+fully explored experimentally due to physical limitations of the Doppler simulator, the system reached ac-
+celerations of ∼ 70 m/s2 . Naively, we might expect the first order contribution to scale as a
+c
+[ 1
+2Δfr
++ TA→B]
+2
+, where a is the acceleration, yielding 15fs for a ∼ 70 m/s2 . However, by using centered derivatives to es-
+timate the closing velocity at both sites at the correct time, the contribution from acceleration is below 100
+attoseconds. This limit could conceivably be lowered even more if resampling of the detected phases was im-
+plemented, or an explicit model of the displacement vs time which includes an acceleration term was added
+to the equations.
+42
+例如，我们可以考虑加速度的影响。由于多普勒模拟器的物理限制，实验中尚未充分探索加速度带
+来的限制，但系统达到了∼ 70 m/s2的加速度。直观地说，我们可能期望一阶贡献按 a
+c
+[ 1
+2Δfr
++ TA→B]
+2
+缩放，其中 a是加速度，对于 a ∼ 70 m/s2产生 15fs。然而，通过使用中心导数在正确的时间估计
+两个位置的闭合速度，加速度的贡献低于 100阿秒。如果对检测到的相位进行重采样，或者在方程
+中添加包含加速度项的位移与时间的显式模型，这个限制可能会进一步降低。
+Assuming that the higher-order velocity and acceleration terms could be handled by extending the O-
+TWTFT equations of section III, themost significant concern at higher velocities will be the increasedDoppler
+shifts. The interferograms are currently sampled at 𝐟r by the local comb’s pulses and afterwards by the local
+ADC with exactly the same 𝐟r clock. To avoid aliasing, we thus currently require the Doppler shifts to be
+below roughly half of our Nyquist range of 100 MHz, which limits us to an effective speed of 75 m/s. In
+principle, by exploiting aliasing the system ithout could support higher Doppler shift but this is restrictive in
+practice. Moreover, strong Doppler shifts will cause problems with the initial detection, or triggering, of the
+interferograms. Finally, the cross-ambiguity search for the interferogram peaks, described in Appendix A, is
+only suitable for a limited range of Doppler shifts in its current implementation. Many of these concerns apply
+as well to the coherent communication channel as the optical carrier is also frequency-shifted and may lead
+to the loss of interference signals. Therefore, as the speeds exceed∼ 50 m/s , the systemwill require modified
+approaches, such as IQ detection, proper bandpass sampling of the interferograms, separate transmit and local
+oscillators for the communication channel, digital filter banks for triggering etc.. However, these technical
+challenges are not dissimilar from those encountered in radar and coherent optical communication and a
+similar set of tools can be successfully applied.
+假设通过扩展第三节的 O - TWTFT方程可以处理高阶速度和加速度项，那么在更高速度下最主要
+的问题将是多普勒频移的增加。目前干涉图由本地梳状脉冲以 𝐟r 采样，然后由具有完全相同 𝐟r 时
+钟的本地 ADC采样。为了避免混叠，我们目前要求多普勒频移低于我们 100 MHz奈奎斯特范围的
+大约一半，这将我们限制在 75 m/s的有效速度。原则上，通过利用混叠，系统可以支持更高的多普
+勒频移，但在实际中这是有局限性的。此外，强多普勒频移会在干涉图的初始检测或触发方面产生
+问题。最后，附录 A中描述的干涉图峰值的交叉模糊度搜索在其当前实现中仅适用于有限范围的
+多普勒频移。许多这些问题同样适用于相干通信信道，因为光载波也会发生频移，可能导致干涉信
+号的丢失。因此，当速度超过 ∼ 50 m/s时，系统将需要改进的方法，如 IQ检测、干涉图的适当带
+通采样、通信信道的单独发射和本地振荡器、用于触发的数字滤波器组等。然而，这些技术挑战与
+雷达和相干光通信中遇到的挑战并无不同，并且可以成功应用类似的一组工具。
+VII. Conclusion
+七、结论
+Here, we have presented a detailed discussion of the derivation of amaster synchronization equation and
+the digital signal processing necessary to synchronize clocks using comb-based O-TWTFT in the presence of
+motion. Using this implementation, we have shown that clocks at distant sites can be synchronized to below
+a femtosecond despite a time-varying link with associated speeds of up to ±24 m/s− a factor of 10,000 sup-
+pression of potential velocity-dependent effects. Additionally, we find no velocity-dependent bias between
+the synchronized clocks to within the statistical uncertainty of 330 attoseconds. This approach should scale
+to higher velocities as long as the considerations of calibration and Nyquist limitations of Section VI are han-
+43
+dled appropriately. This approach opens the door for free-space clock networks between mobile, airborne or
+spaceborne platforms.
+在此，我们详细讨论了主同步方程的推导以及在存在运动的情况下使用基于梳状的光时分复用光纤
+陀螺 (O-TWTFT)同步时钟所需的数字信号处理。通过这种实现方式，我们已经表明，尽管链路随
+时间变化且相关速度高达 ±24 m/s−，但相距遥远站点的时钟仍可同步至飞秒以下，对潜在速度相
+关效应的抑制因子达 10,000倍。此外，我们发现在同步时钟之间，在 330阿秒的统计不确定度范围
+内不存在速度相关偏差。只要适当地处理第六章中校准和奈奎斯特限制的相关考虑因素，这种方法
+应能扩展到更高速度。这种方法为移动、机载或星载平台之间的自由空间时钟网络打开了大门。
+Acknowledgments
+致谢
+This work was funded by the Defense Advanced Research Projects Agency (DARPA) PULSE program
+and the National Institute for Standards and Technology (NIST) . We thank Prem Kumar, Martha Bodine,
+Jennifer Ellis and Kyle Beloy for helpful discussions.
+这项工作由美国国防高级研究计划局 (DARPA)的脉冲 (PULSE)计划和美国国家标准与技术研究院
+(NIST)资助。我们感谢 Prem Kumar、Martha Bodine、Jennifer Ellis和 Kyle Beloy进行的有益讨论。
+Appendix A: Compensation of Systematics Due to Delay-Doppler Coupling
+附录 A:延迟 -多普勒耦合引起的系统误差补偿
+Here we derive the equations governing the coupling of dispersion and Doppler effects that yield system-
+atic time shifts. We consider second-order dispersion only, but the equations can be generalized to higher
+order dispersion. Note that the algorithm uses a fit to the cross-ambiguity function, which does correct for
+these higher order dispersion effects.
+在此，我们推导了控制色散和多普勒效应耦合的方程，这些效应会产生系统时间偏移。我们仅考虑
+二阶色散，但这些方程可推广到更高阶色散。请注意，该算法使用对互模糊函数的拟合，它确实能
+校正这些高阶色散效应。
+Consider the interferogram 𝐈BX . As a function of oracle time and including the response of the rf detec-
+tion system, it is given by
+考虑干涉图 𝐈BX。作为预言时间的函数并包括射频检测系统的响应，它由下式给出
+(22)
+𝐼𝐵𝑋 (𝑡, 𝑧𝐴) = ℎ𝑟𝑓 (𝑡) ∗ (𝐸∗𝐵 (𝑡, 𝑧𝐴) 𝐸𝑋 (𝑡, 𝑧𝐴))
+≈ hrf (t) ∗ [exp (i2𝜋 (Δ𝑉XB + 𝑣 Doppler ) t)∑
+m
+E∗B,mEX,m exp (i2𝜋mΔfrt + i2𝜋mfr𝜏)]
+where Δ𝑉XB = 𝑉X − 𝑉B, ̃𝑣x is the frequency of some central tooth of comb X, 𝑣 Doppler ≡ (V/c) ̃𝑣B is
+comb B’s doppler shift,* is the convolution operator, and hrf (t) models the lumped rf detection chain’s im-
+pulse response. We dropped any constant phase terms and simplified the phase difference to ΦX (t, zA) −
+44
+ΦB (t − 𝜏, zA) = 2𝜋mΔfrt + 2𝜋mfr𝜏 , where 𝜏 is the desired time stamp equal to the time-of-flight for comb B
+modulo fr . The objective is to measure 𝜏 independent of 𝑣 Doppler . In writing (22), we make several approxi-
+mations. First, we assume this detector response has low enough bandwidth that we keep only a single term
+of the double-sum as in Eqn. (5). Second, we apply a common Doppler shift to all comb teeth, corresponding
+to the Doppler shift on the tooth at the center of the transmitted comb B. Here, we neglect the corresponding
+Doppler shift on the repetition rate. The effect of this Doppler shift on the spacing of successive timestamps
+is, of course, included within the equations of Section III, but here we are concerned only with the time shift
+of a single interferogram. In this case, the Doppler shift on the repetition frequency only causes a negligible
+stretching of the interferogram. (It would have to be included at higher velocities or if Δfr were significantly
+lower.)
+其中 Δ𝑉XB = 𝑉X−𝑉B, ̃𝑣x是梳状信号 X, 𝑣 Doppler ≡ (V/c) ̃𝑣B某个中心齿的频率，X, 𝑣 Doppler ≡ (V/c) ̃𝑣B
+是梳状信号 B的多普勒频移，*是卷积算子，hrf (t)对集总射频检测链的脉冲响应进行建模。我们
+舍弃了所有常数相位项，并将相位差简化为 ΦX (t, zA) − ΦB (t − 𝜏, zA) = 2𝜋mΔfrt + 2𝜋mfr𝜏，其中 𝜏
+是期望的时间戳，等于梳状信号 B的飞行时间对 fr取模。目标是独立于 𝑣 Doppler 测量 𝜏。在推导式
+(22)时，我们做了几个近似。首先，我们假设该探测器响应的带宽足够低，以至于我们像式 (5)那
+样只保留双和式中的一项。其次，我们对所有梳齿应用一个共同的多普勒频移，对应于发射梳状信
+号 B中心齿上的多普勒频移。在此，我们忽略重复率上的相应多普勒频移。当然，这个多普勒频移
+对连续时间戳间距的影响已包含在第三章的方程中，但这里我们只关注单个干涉图的时间偏移。在
+这种情况下，重复频率上的多普勒频移只会使干涉图产生可忽略不计的拉伸。(在更高速度下或如
+果 Δfr显著更低时，就必须考虑它。)
+Consider Eq. (22) in the frequency domain at zero velocity and zero Doppler shift. For notational sim-
+plicity, we drop the BX subscript and the z-argument to find,
+在零速度和零多普勒频移的频域中考虑式 (22)。为了符号表示简单，我们去掉 BX下标和 z自变量，
+得到
+𝐼 (𝑓) ≡ ℱ {𝐼𝐵𝑋 (𝑡)}
+≡ 𝐻𝑟𝑓 (𝑓)ℱ {exp (𝑖𝑧𝜋 (Δ𝑉 𝑋𝐵 + 𝑣𝐷𝑜𝑝𝑝𝑙𝑒𝑟) 𝑡)∑
+𝑚
+𝐴∗
+𝐵 (𝑚𝑓𝑟) 𝐴𝑋 (𝑚𝑓𝑟 +𝑚Δ𝑓𝑟) exp (𝑖𝑧𝜋𝑚Δ𝑓𝑟𝑡 + 𝑖𝑧𝜋𝑚𝑓𝑟𝜏)} (23)
+= S (f, 𝜏, 𝑣 Doppler )∑
+m
+𝛿 (f −mΔfr − Δ ̃𝑣XB + 𝑣 Doppler )
+where we define the baseband comb spectral envelopes 𝐴𝑋 (𝑓) ≡ 𝐸𝑋 (𝑓 + ̃𝑣𝑋) and
+其中我们定义基带梳状谱包络 𝐴𝑋 (𝑓) ≡ 𝐸𝑋 (𝑓 + ̃𝑣𝑋)和
+AB (f) ≡ EB (f + 𝑉B) , and
+S (f, 𝜏, 𝑣 Doppler )
+45
+= Hrf (f)A∗
+B (M [f − Δ ̃𝑣XB + 𝑣 Doppler ])AX ((M + 1) [f − Δ ̃𝑣XB + 𝑣 Doppler ]) exp (i2𝜋M [f − Δ ̃𝑣XB + 𝑣 Doppler ] 𝜏)
+(24)
+where 𝑀 ≡ 𝑓𝑟/Δ𝑓𝑟 is the ”time expansion” or ”frequency contraction” provided by the linear optical
+sampling. The inverse Fourier transform of Eq. (23) is simply a train of interferograms, where each individual
+interferogram has a spectrum 𝑆 (𝑓, 𝑣 Doppler ) . Note that in the case where the frequency shifts are negligible,
+𝑀 ≫ 1 , and there is no time delay,
+其中𝑀 ≡ 𝑓𝑟/Δ𝑓𝑟是由线性光学采样提供的“时间扩展”或“频率压缩”。式 (23)的傅里叶逆变换简
+单来说就是一系列干涉图，其中每个单独的干涉图都有一个频谱 𝑆 (𝑓, 𝑣 Doppler )。注意，在频移可忽
+略不计的情况下，𝑀 ≫ 1，并且不存在时间延迟，
+S (f, 0, 0) ≈ Hrf (f)A∗
+B (Mf)AX (Mf) (25)
+which is just the product of the scaled comb pulse spectra, modified by the rf detector response.
+它只是经射频探测器响应修正的缩放梳状脉冲频谱的乘积。
+To find the time delay, we consider the spectral phase of (24)
+为了找到时间延迟，我们考虑 (24)的频谱相位
+∠S (f, 𝜏, 𝑣 Doppler ) ≈ 2𝜋Mf𝜏 + 𝜋2𝛽2,rff2 + 𝜋2Δ𝛽2M2[f − Δ ̃𝑣XB + 𝑣 Doppler ]
+2 (26)
+where we assume the group delay associated with the rf detection chain is included in calibration and
+drop higher-order dispersion terms. The first term yields the desired time delay and the last two are quadratic
+variations in the spectral phase from second-order dispersion that can lead to systematic errors.
+我们假设与射频检测链相关的群延迟已包含在校准中，并忽略高阶色散项。第一项给出了所需的时
+间延迟，后两项是二阶色散引起的频谱相位的二次变化，可能导致系统误差。
+To remove the dispersion terms and therefore temporally narrow the interferogram which improves the
+SNR, we can apply a matched filter or simply multiply by S∗ (f, 0, 0) , measured during calibration. We then
+have the simple relationship,
+为了去除色散项，从而在时间上压缩干涉图以提高信噪比，我们可以应用匹配滤波器，或者简单地
+乘以在校准期间测量的 S∗ (f, 0, 0)。然后我们有简单的关系，
+∠ {S (f, 𝜏, 0) S∗ (f, 0, 0)} = 2𝜋Mf𝜏, (27)
+in the absence of Doppler shifts. In the real-time processor, we actually find the peak of the filtered time-
+domain signal but the result is the same and avoids problematic spectral phase unwrapping at low SNR. Now
+consider the bias in the presence of Doppler shifts, where
+46
+在没有多普勒频移的情况下。在实时处理器中，我们实际上是找到滤波后的时域信号的峰值，但结
+果是相同的，并且避免了在低信噪比下有问题的频谱相位展开。现在考虑存在多普勒频移时的偏差，
+其中
+∠ {S (f, 𝜏, 𝑣 Doppler ) S∗ (f, 0, 0)} = 2𝜋Mf𝜏 + 𝜋2Δ𝛽2M2[f − Δ ̃𝑣XB]
+2 − 𝜋2Δ𝛽2M2[f − Δ ̃𝑣XB + 𝑣 Doppler ]
+2 (28)
+= 2𝜋Mf [𝜏 − 𝜋Δ𝛽2M𝑣 Doppler ] − 2𝜋2Δ𝛽2M2𝑣 Doppler Δ𝑣XB
+which would give a systematic velocity-dependent bias in the extracted optical pulse delay of
+这将在提取的光脉冲延迟中产生与速度相关的系统偏差
+−𝜋Δ𝛽2M𝑣 Doppler .
+We remove this systematic in two steps. Fortunately, the rf dispersion term of Eq. (26) is independent of
+the Doppler shift and can thus be compensated for by simply applying an inverse filter H−1
+rf (f) . Second, we
+search for the optimal Doppler shift that flattens the spectral phase and therefore leads to the strongest time-
+domain signal. We conduct this search in two-dimensions to both retrieve the optimal Doppler shift and the
+corresponding timedelay. This amounts tomaximizing ICAF (𝜏, 𝑣) = ∫ IBX (t) I template (t − 𝜏) exp (i2𝜋𝑣 [t − 𝜏]) dt
+where I template (t) = ℱ−1{S (f, 0, 0)} . Figure 8 shows an example of the computation of ICAF (𝜏, 𝑣) for the sys-
+tem with and without DCF.
+我们分两步消除这个系统偏差。幸运的是，式 (26)中的射频色散项与多普勒频移无关，因此可以通
+过简单地应用逆滤波器 H−1
+rf (f)来补偿。其次，我们搜索使频谱相位平坦从而导致最强时域信号的
+最佳多普勒频移。我们在二维中进行此搜索，以检索最佳多普勒频移和相应的时间延迟。这相当于
+最大化 ICAF (𝜏, 𝑣) = ∫ IBX (t) I template (t − 𝜏) exp (i2𝜋𝑣 [t − 𝜏]) dt ，其中 I template (t) = ℱ−1{S (f, 0, 0)}。
+图 8显示了有和没有色散补偿光纤 (DCF)的系统的 ICAF (𝜏, 𝑣)计算示例。
+Appendix B: Ambiguity resolution by the communication-channel O-
+TWTFT
+附录 B:通过通信信道光频梳往返时间傅里叶变换进行模糊度分辨
+As discussed after Eqns. (6)-(11), we must resolve the ambiguity associated with the comb’s pulse train,
+i.e. pBX , and pXB . (Recall that pAX is determined from the straightforward tracking of the number of inter-
+ferogram peaks between the co-located master and transfer combs.)
+如在式 (6)-(11)之后所讨论的，我们必须解决与梳状脉冲序列相关的模糊度，即 pBX和 pXB。(回想
+一下，pAX是通过直接跟踪共置的主梳和传输梳之间的干涉图峰值数量来确定的。)
+47
+We perform this resolution via the communications-based TWTFT which runs in parallel on the same
+free-space link and produces pairs of observations of the phase of the master and remote combs at both sites.
+These observations have two salient characteristics: first, they are completely unambiguous and second, since
+they originate from a direct-modulation time transfer link, they are much less precise and accurate than the
+observations produced by the interferometric comb subsystem. (See Ref. [22] for details of the comm-based
+O-TWTFT system.)
+我们通过基于通信的往返时间傅里叶变换 (TWTFT)来进行这种分辨，它在同一自由空间链路中并
+行运行，并在两个站点产生主梳和远程梳相位的成对观测值。这些观测值有两个显著特征:第一，它
+们是完全无模糊度的；第二，由于它们源自直接调制时间传递链路，它们比干涉梳状子系统产生的
+观测值精度和准确性要低得多。(有关基于通信的光频梳往返时间傅里叶变换 (O-TWTFT)系统的详
+细信息，请参见参考文献 [22]。)
+These two characteristics make these ’coarse’ (10’s of ps) but unambiguous observations perfectly suited
+to resolve the ambiguities present in the comb equations. Any noise on the coarse observations will drop out
+of the final result, as long as it is less than half a period of the ambiguities (5 ns), because it will not change the
+resolved integers. We note that for a system operated at a greatly increased repetition frequency, the precision
+of the unambiguous observations must correspondingly increase.
+这两个特征使得这些“粗略”(几十皮秒)但无模糊度的观测值非常适合解决梳状方程中存在的模糊
+度。只要粗略观测值上的任何噪声小于模糊度周期的一半 (5纳秒)，它就会从最终结果中消除，因
+为它不会改变解析出的整数。我们注意到，对于以大大提高的重复频率运行的系统，无模糊度观测
+值的精度必须相应提高。
+This communication-based O-TWTFT system generates its own set of two-way values based on the emis-
+sion and arrival of a pseudorandom binary sequence: {T̃AA, T̃AB, T̃BB, T̃BA} , where the tilde indicates informa-
+tion associatedwith the lower precision comm-basedO-TWTFT subsystemThese fourmeasurements contain
+the same, albeit noisier, information as Eqn. (15)a-d butmeasured at different oracle times tAB and tBA instead
+of tXB and tBX ; however, we can interpolate these values to the times tXB and tBX . We essentially invert the
+equations analogous to Eqn. (13) and Eqn. (14) to find Φ̃A (tAB − TA→B (tAB) , zB) , Φ̃B (tAB, zB) , Φ̃A (tBA, zA)
+and Φ̃B (tBA − TB→A (tBA) , zA) , where again the tilde indicates information associated with the comm-based
+O-TWTFT subsystem. To find the integer 𝑝𝐵𝑋 , we use Eqn. (8), the identity Φ𝐵 (𝑡𝑝𝐵𝑋 − 𝑇𝐵→𝐴 (𝑡𝑝𝐵𝑋) , 𝑧𝐵) ≡
+Φ𝐵 (𝑡𝑝𝐵𝑋 , 𝑧𝐴) , and the local ΦX (tpBX, zA) from the comb-based measurements to find its value through:
+这个基于通信的 O-TWTFT 系统根据伪随机二进制序列的发射和到达生成自己的一组双向值:
+{T̃AA, T̃AB, T̃BB, T̃BA}，其中波浪号表示与基于通信的低精度 O-TWTFT子系统相关的信息。这四个
+测量值包含与式 (15)a-d相同的信息，尽管有噪声，但在不同的预言时间 tAB和 tBA测量，而不是在
+tXB和 tBX；然而，我们可以将这些值插值到时间 tXB和 tBX。我们本质上反转类似于式 (13)和式 (14)
+的方程来找到 Φ̃A (tAB − TA→B (tAB) , zB) , Φ̃B (tAB, zB) , Φ̃A (tBA, zA)和 Φ̃B (tBA − TB→A (tBA) , zA)，其中
+波浪号再次表示与基于通信的 O-TWTFT子系统相关的信息。为了找到整数 𝑝𝐵𝑋 ，我们使用式 (8)、
+恒等式 Φ𝐵 (𝑡𝑝𝐵𝑋 − 𝑇𝐵→𝐴 (𝑡𝑝𝐵𝑋) , 𝑧𝐵) ≡ Φ𝐵 (𝑡𝑝𝐵𝑋 , 𝑧𝐴)以及基于梳状测量的局部 ΦX (tpBX, zA)来通过
+以下方式找到其值:
+pBX = round [ΦX (tpBX, zA) /2𝜋 − Φ̃B (tpBX − TB→A (tpBX) , zB) /2𝜋] . (29)
+48
+Likewise, to resolve the integer pXB , we first isolate it byEqn. (10) and the identityΦX (tpXB − TA→B (tpXB) , zA) ≡
+ΦX (tpXB, zB) . We then use the extrapolation expression of Eqn.(12) to generate values of Φ̃A at the necessary
+times along with the local ΦB (tpXB, zB) from the comb-based measurements, to find:
+同样，为了解决整数 pXB，我们首先通过式 (10)和恒等式ΦX (tpXB − TA→B (tpXB) , zA) ≡ ΦX (tpXB, zB)
+将其分离出来。然后，我们使用式 (12)的外推表达式在必要的时间生成 Φ̃A的值，以及基于梳状测
+量的局部 ΦB (tpXB, zB)，以找到:
+pXB = round [Φ̃A (tpXB − TA→B (tpXB) , zA) /2𝜋
++Δfr̃fr
+{Φ̃A (tpXB − TA→B (tpXB) , zA) /2𝜋 − Φ̃A (tpAX, zA) /2𝜋} . (30)
+−ΦB (tpXB, zB) /2𝜋 + pAX]
+Appendix C: Derivation of Effective Timestamps in terms of measured quantities.
+附录 C:根据测量量推导有效时间戳。
+Here, we derive Equations (15)a-d. Equations (15)b and (15)d follow directly from the definitions, (13)
+and (14), combined with Eqns. (11) and (9), respectively.
+在这里，我们推导式 (15)a-d。式 (15)b和式 (15)d分别直接来自定义式 (13)和式 (14)，并分别与式
+(11)和式 (9)相结合。
+Equation (15)a is slightly more challenging to derive. From Eqn. (12), we have
+方程 (15)a的推导稍有难度。由式 (12)可得
+ΦA (tpXB − TA→B, zA) = ΦX (tpXB − TA→B, zA) − 2𝜋pAX − 2𝜋Δfr {tpXB − TA→B − tpAX} . (31)
+We replace the first term with ΦX (tpXB − TA→B, zA) = ΦX (tpXB, zB) = 2𝜋pXB + 2𝜋kXB based on Eqns.
+(10) and (11). We convert the time interval, {tpXB − TA→B − tpAX} , from measurements in ”oracle” time to
+measurements referenced to the site A timebase as,
+根据式 (10)和 (11)，我们用 ΦX (tpXB − TA→B, zA) = ΦX (tpXB, zB) = 2𝜋pXB + 2𝜋kXB 替换第一项。我
+们将时间间隔 {tpXB − TA→B − tpAX}从“预言”时间的测量值转换为以站点 A时基为参考的测量值，
+如下所示
+tpXB − TA→B (tpXB) − tpAX =
+ΦX (tpXB − TA→B (tpXB) , zA) − ΦX (tpAX, zA)
+2𝜋 ( ̂fr + Δfr)
+, (32)
+which can be further be expressed in terms of measured quantities as
+其可以进一步用测量量表示为
+49
+tpXB − TA→B (tpXB) − tpAX =
+pXB + kpXB − pAX − kpAX
+̂fr + Δfr
+. (33)
+Substituting into (31) yields:
+代入式 (31)可得:
+ΦA (tpXB − TA→B (tpXB) , zA) = 2𝜋kpXB
+− 2𝜋Δfr
+̂fr + Δfr
+⋅ [pXB + kpXB − pAX − kpAX] − 2𝜋pAX + 2𝜋pXB (34)
+Equation (15)c is derived by noting the identity ΦB (tpBX − TB→A (tpBX) , zB) ≡ ΦB (tpBX, zA) , and then
+solving for ΦB (tpBX, zA) by use of Eqns. (6) through (9), Eqn. (12) and the relationship between time and
+sample number tpBX − tpAX = ̂f−1r (kpBX − kpAX) .
+通过注意恒等式 ΦB (tpBX − TB→A (tpBX) , zB) ≡ ΦB (tpBX, zA)推导方程 (15)c，然后利用式 (6)至 (9)、
+式 (12)以及时间与样本数 tpBX − tpAX = ̂f−1r (kpBX − kpAX)之间的关系求解 ΦB (tpBX, zA)。
+References
+参考文献
+[1] F. R. Giorgetta, W. C. Swann, L. C. Sinclair, E. Baumann, I. Coddington, and N. R. Newbury, ”Optical
+two-way time and frequency transfer over free space,” Nat. Photonics 7, 434 (2013).
+[1] F. R. Giorgetta,W. C. Swann, L. C. Sinclair, E. Baumann, I. Coddington, andN. R. Newbury, ”Optical
+two-way time and frequency transfer over free space,” Nat. Photonics 7, 434 (2013).
+[2] J.-D. Deschênes, L. C. Sinclair, F. R. Giorgetta, W. C. Swann, E. Baumann, H. Bergeron, M. Cermak,
+I. Coddington, and N. R. Newbury, ”Synchronization of Distant Optical Clocks at the Femtosecond Level,”
+Phys. Rev. X 6, 021016 (2016).
+[2] J.-D. Deschênes, L. C. Sinclair, F. R. Giorgetta, W. C. Swann, E. Baumann, H. Bergeron, M. Cermak,
+I. Coddington, and N. R. Newbury, ”Synchronization of Distant Optical Clocks at the Femtosecond
+Level,” Phys. Rev. X 6, 021016 (2016).
+[3] H. Bergeron, L. C. Sinclair, W. C. Swann, C. W. Nelson, J.-D. Deschênes, E. Baumann, F. R. Giorgetta,
+I. Coddington, and N. R. Newbury, ”Tight real-time synchronization of a microwave clock to an optical clock
+across a turbulent air path,” Optica 3, 441 (2016).
+[3] H. Bergeron, L.C. Sinclair, W. C. Swann, C.W.Nelson, J.-D. Deschênes, E. Baumann, F. R. Giorgetta,
+I. Coddington, and N. R. Newbury, ”Tight real-time synchronization of a microwave clock to an optical
+clock across a turbulent air path,” Optica 3, 441 (2016).
+50
+[4] L. C. Sinclair, W. C. Swann, H. Bergeron, E. Baumann, M. Cermak, I. Coddington, J.-D. Deschênes, F.
+R.Giorgetta, J. C. Juarez, I. Khader, K.G. Petrillo, K. T. Souza,M. L.Dennis, andN.R.Newbury,”Synchronization
+of clocks through 12 km of strongly turbulent air over a city,” Appl. Phys. Lett. 109, 151104 (2016).
+[4] L. C. Sinclair, W. C. Swann, H. Bergeron, E. Baumann, M. Cermak, I. Coddington, J.-D. Deschênes,
+F. R. Giorgetta, J. C. Juarez, I. Khader, K. G. Petrillo, K. T. Souza, M. L. Dennis, and N. R. New-
+bury,”Synchronization of clocks through 12 km of strongly turbulent air over a city,” Appl. Phys. Lett.
+109, 151104 (2016).
+[5] B. Ning, S. Y. Zhang, D. Hou, J. T. Wu, Z. B. Li, and J. Y. Zhao, ”High-Precision Distribution of Highly
+Stable Optical Pulse Trains with 8.8 × 10–19 instability,” Sci. Rep. 4, (2014).
+[5] B.宁, S. Y.张, D.侯, J. T.吴, Z. B.李,及 J. Y.赵,“具有 8.8 × 10–19不稳定性的高稳定光脉冲序列
+的高精度分布,”《科学报告》4, (2014年)。
+[6] C. E. Calosso, E. Bertacco, D. Calonico, C. Clivati, G. A. Costanzo, M. Frittelli, F. Levi, A. Mura, and A.
+Godone, ”Frequency transfer via a two-way optical phase comparison on a multiplexed fiber network,” Opt.
+Lett. 39, 1177 (2014).
+[6] C. E.卡洛索, E.贝尔塔科, D.卡洛尼科, C.克利瓦蒂, G. A.科斯坦佐, M.弗里泰利, F.莱维, A.穆
+拉, 及 A.戈多内, “通过复用光纤网络上的双向光相位比较进行频率传递,”《光学快报》39, 1177
+(2014年)。
+[7] P. Krehlik, Ł. Śliwczyński, Ł. Buczek, J. Kolodziej, and M. Lipiński, ”Ultrastable long-distance fibre-
+optic time transfer: active compensation over a wide range of delays,” Metrologia 52, 82 (2015).
+[7] P.克雷利克, Ł.斯利夫琴斯基, Ł.布采克, J.科洛迪耶,及M.利平斯基,“超稳定长距离光纤时间
+传递: 大范围延迟的有源补偿,”《计量学》52, 82 (2015年)。
+[8] O. Lopez, F. Kéfélian, H. Jiang, A. Haboucha, A. Bercy, F. Stefani, B. Chanteau, A. Kanj, D. Rovera,
+J. Achkar, C. Chardonnet, P.-E. Pottie, A. Amy-Klein, and G. Santarelli, ”Frequency and time transfer for
+metrology and beyond using telecommunication network fibres,” Comptes Rendus Phys. 16, 531 (2015).
+[8] O.洛佩斯, F.凯费利安, H.江, A.哈布沙, A.贝西, F.斯特凡尼, B.尚托, A.坎吉, D.罗韦拉, J.阿赫
+卡尔, C.沙尔多内, P.-E.波蒂, A.艾米 -克莱因,及 G.桑塔雷利,“使用电信网络光纤进行计量及其
+他领域的频率和时间传递,”《物理学报》16, 531 (2015年)。
+[9] C. Lisdat, G. Grosche, N. Quintin, C. Shi, S. M. F. Raupach, C. Grebing, D. Nicolodi, F. Stefani, A.
+Al-Masoudi, S. Dörscher, S. Häfner, J.-L. Robyr, N. Chiodo, S. Bilicki, E. Bookjans, A. Koczwara, S. Koke, A.
+Kuhl, F. Wiotte, F. Meynadier, E. Camisard, M. Abgrall, M. Lours, T. Legero, H. Schnatz, U. Sterr, H. Denker,
+C. Chardonnet, Y. Le Coq, G. Santarelli, A. Amy-Klein, R. Le Targat, J. Lodewyck, O. Lopez, and P.-E. Pottie,
+”A clock network for geodesy and fundamental science,” Nat. Commun. 7, 12443 (2016).
+51
+[9] C.利斯达特, G.格罗舍, N.昆廷, C.施, S. M. F.劳帕克, C.格雷宾, D.尼科洛迪, F.斯特凡尼, A.阿
+尔 -马苏迪, S.多尔舍尔, S.哈夫纳, J.-L.罗比尔, N.乔多, S.比利茨基, E.布克扬斯, A.科茨瓦拉, S.科
+克, A.库尔, F.维奥特, F.梅纳迪耶, E.卡米萨尔, M.阿布格罗尔, M.卢尔斯, T.莱热罗, H.施纳茨, U.
+施泰尔, H.登克, C.沙尔多内, Y.勒科克, G.桑塔雷利, A.艾米 -克莱因, R.勒塔尔加特, J.洛德维克,
+O.洛佩斯,及 P.-E.波蒂,“用于大地测量和基础科学的时钟网络,”《自然通讯》7, 12443 (2016年)。
+[10] T. Takano, M. Takamoto, I. Ushijima, N. Ohmae, T. Akatsuka, A. Yamaguchi, Y. Kuroishi, H.
+Munekane, B. Miyahara, and H. Katori, ”Geopotential measurements with synchronously linked optical lat-
+tice clocks,” Nat. Photonics 10, 662 (2016).
+[10] T.高野, M.高本, I.潮岛, N.大前, T.赤冢, A.山口, Y.黑石, H.宗兼, B.宫原,及 H.香取,“利用
+同步连接的光晶格钟进行大地势测量,”《自然光子学》10, 662 (2016年)。
+[11] P. Delva, J. Lodewyck, S. Bilicki, E. Bookjans, G. Vallet, R. Le Targat, P.-E. Pottie, C. Guerlin, F.
+Meynadier, C. Le Poncin-Lafitte, O. Lopez, A. Amy-Klein, W.-K. Lee, N. Quintin, C. Lisdat, A. Al-Masoudi, S.
+Dörscher, C. Grebing, G. Grosche, A. Kuhl, S. Raupach, U. Sterr, I. R.Hill, R.Hobson,W. Bowden, J. Kronjäger,
+G.Marra, A. Rolland, F. N. Baynes, H. S.Margolis, and P. Gill, ”Test of Special RelativityUsing a FiberNetwork
+of Optical Clocks,” Phys. Rev. Lett. 118, 221102 (2017).
+[11] P.德尔瓦, J.洛德维克, S.比利茨基, E.布克扬斯, G.瓦莱特, R.勒塔尔加特, P.-E.波蒂, C.盖林,
+F.梅纳迪耶, C.勒庞桑 -拉菲特, O.洛佩斯, A.艾米 -克莱因, W.-K.李, N.昆廷, C.利斯达特, A.阿尔
+-马苏迪, S.多尔舍尔, C.格雷宾, G.格罗舍, A.库尔, S.劳帕克, U.施泰尔, I. R.希尔, R.霍布森, W.鲍
+登, J.克龙雅格, G.马拉, A.罗兰, F. N.贝恩斯, H. S.马戈利斯,及 P.吉尔,“使用光钟光纤网络对狭
+义相对论的检验,”《物理评论快报》118, 221102 (2017年)。
+[12] J. Guéna, S. Weyers, M. Abgrall, C. Grebing, V. Gerginov, P. Rosenbusch, S. Bize, B. Lipphardt, H.
+Denker, N. Quintin, S. M. F. Raupach, D. Nicolodi, F. Stefani, N. Chiodo, S. Koke, A. Kuhl, F. Wiotte, F.
+Meynadier, E. Camisard, C Chardonnet, Y. L. Coq, M. Lours, G. Santarelli, A. Amy-Klein, R. L. Targat, O.
+Lopez, P. E. Pottie, and G. Grosche, ”First international comparison of fountain primary frequency standards
+via a long distance optical fiber link,” Metrologia 54, 348 (2017).
+[12] J. Guéna, S. Weyers, M. Abgrall, C. Grebing, V. Gerginov, P. Rosenbusch, S. Bize, B. Lipphardt, H.
+Denker, N. Quintin, S. M. F. Raupach, D. Nicolodi, F. Stefani, N. Chiodo, S. Koke, A. Kuhl, F. Wiotte, F.
+Meynadier, E. Camisard, C Chardonnet, Y. L. Coq, M. Lours, G. Santarelli, A. Amy-Klein, R. L. Targat,
+O. Lopez, P. E. Pottie, and G. Grosche, ” 通过长距离光纤链路对喷泉式原子钟进行首次国际比对,”
+《计量学》54, 348 (2017)。
+[13] C. Clivati, R. Ambrosini, T. Artz, A. Bertarini, C. Bortolotti, M. Frittelli, F. Levi, A. Mura, G. Macca-
+ferri, M. Nanni, M. Negusini, F. Perini, M. Roma, M. Stagni, M. Zucco, and D. Calonico, ”A VLBI experiment
+using a remote atomic clock via a coherent fibre link,” Sci. Rep. 7, 40992 (2017).
+[13] C. Clivati, R. Ambrosini, T. Artz, A. Bertarini, C. Bortolotti, M. Frittelli, F. Levi, A. Mura, G. Mac-
+caferri, M. Nanni, M. Negusini, F. Perini, M. Roma, M. Stagni, M. Zucco, and D. Calonico, ”通过相干
+光纤链路使用远程原子钟进行的甚长基线干涉测量实验,”《科学报告》7, 40992 (2017)。
+[14] J. Grotti, S. Koller, S. Vogt, S. Häfner, U. Sterr, C. Lisdat, H. Denker, C. Voigt, L. Timmen, A. Rolland,
+52
+F. N. Baynes, H. S. Margolis, M. Zampaolo, P. Thoumany, M. Pizzocaro, B. Rauf, F. Bregolin, A. Tampellini,
+P. Barbieri, M. Zucco, G. A. Costanzo, C. Clivati, F. Levi, and D. Calonico, ”Geodesy and metrology with a
+transportable optical clock,” Nat. Phys. 14, 437 (2018).
+[14] J. Grotti, S. Koller, S. Vogt, S. Häfner, U. Sterr, C. Lisdat, H. Denker, C. Voigt, L. Timmen, A. Rol-
+land, F. N. Baynes, H. S. Margolis, M. Zampaolo, P. Thoumany, M. Pizzocaro, B. Rauf, F. Bregolin, A.
+Tampellini, P. Barbieri, M. Zucco, G. A. Costanzo, C. Clivati, F. Levi, and D. Calonico, ”使用可移动光
+学时钟进行大地测量和计量学,”《自然物理学》14, 437 (2018)。
+[15] K. Şafak, M. Xin, M. Y. Peng, and F. X. Kärtner, ”Synchronous multi-color laser network with daily
+sub-femtosecond timing drift,” Sci. Rep. 8, 11948 (2018).
+[15] K. Şafak, M. Xin, M. Y. Peng, and F. X. Kärtner, ”具有每日亚飞秒定时漂移的同步多色激光网
+络,”《科学报告》8, 11948 (2018)。
+[16] Bergeron, Hugo, Sinclair, Laura C., Swann, William C., Khader, Isaac, Cossel, Kevin C., Cermak,
+Michael, Deschenes, Jean-Daniel, andNewbury, Nathan R., ”Femtosecond Synchronization of Optical Clocks
+Off of a Flying Quadcopter,” Manuscript in preparation
+[16]伯杰龙，雨果，辛克莱，劳拉·C.，斯旺，威廉·C.，卡德尔，艾萨克，科塞尔，凯文·C.，切尔马
+克，迈克尔，德谢内斯，让 -丹尼尔，和纽伯里，内森·R.，”飞行四轴飞行器上光学时钟的飞秒同
+步,”正在准备的手稿
+[17] A. Belmonte, M. T. Taylor, L. Hollberg, and J. M. Kahn, ”Effect of atmospheric anisoplanatism on
+earth-to-satellite time transfer over laser communication links,” Opt. Express 25, 15676 (2017).
+[17] A.贝尔蒙特，M. T.泰勒，L.霍尔伯格，和 J. M.卡恩，”大气各向异性对激光通信链路上地对
+卫星时间传递的影响,”《光学快报》25, 15676 (2017)。
+[18] C. Robert, J.-M. Conan, and P. Wolf, ”Impact of turbulence on high-precision ground-satellite fre-
+quency transfer with two-way coherent optical links,” Phys. Rev. A 93, 033860 (2016).
+[18] C.罗伯特，J.-M.科南，和 P.沃尔夫，”湍流对双向相干光链路高精度地对卫星频率传递的影
+响,”《物理评论 A》93, 033860 (2016)。
+[19] W. C. Swann, M. I. Bodine, I. Khader, J.-D. Deschenes, E. Baumann, L. C. Sinclair, and N. R. New-
+bury, ”Measurement of the impact of turbulence anisoplanatism on precision freespace optical time transfer,”
+Manuscript in preparation
+[19] W. C.斯旺，M. I.博丁，I.卡德尔，J.-D.德谢内斯，E.鲍曼，L. C.辛克莱，和 N. R.纽伯里，”
+测量湍流各向异性对精密自由空间光时间传递的影响,”正在准备的手稿
+[20] W. C. Swann, L. C. Sinclair, I. Khader, H. Bergeron, J.-D. Deschênes, and N. R. Newbury, ”Low-loss
+reciprocal optical terminals for two-way time-frequency transfer,” Appl. Opt. 56, 9406 (2017).
+53
+[20] W. C.斯旺，L. C.辛克莱，I.卡德尔，H.伯杰龙，J.-D.德谢内斯，和 N. R.纽伯里，”用于双向
+时间频率传递的低损耗互易光学终端,”《应用光学》56, 9406 (2017)。
+[21] I. Coddington, W. C. Swann, and N. R. Newbury, ”Coherent linear optical sampling at 15 bits of
+resolution,” Opt. Lett. 34, 2153 (2009).
+[21] I.科丁顿，W. C.斯旺，和 N. R.纽伯里，”15位分辨率的相干线性光学采样,”《光学快报》34,
+2153 (2009)。
+[22] Isaac Khader, Hugo Bergeron, Laura C. Sinclair, William C. Swann, Nathan R. Newbury, and Jean-
+Daniel Deschenes, ”Time Synchronization over a Free-Space Optical Communication Channel,” Manuscript
+in preparation
+[22]艾萨克·卡德尔，雨果·伯杰龙，劳拉·C.辛克莱，威廉·C.斯旺，内森·R.纽伯里，和让 -丹尼尔·
+德谢内斯，”自由空间光通信信道上的时间同步,”正在准备的手稿
+[23] D. Kirchner, ”Two-way time transfer via communication satellites,” Proc. IEEE 79, 983 (1991).
+[23] D.基尔希纳，”通过通信卫星进行双向时间传递,”《IEEE汇刊》79, 983 (1991)。
+[24] S. R. Jefferts,M.A.Weiss, J. Levine, S.Dilla, E.W.Bell, andT. E. Parker, ”Two-way time and frequency
+transfer using optical fibers,” IEEE Trans. Instrum. Meas. 46, 209 (1997).
+<[24] S. R.杰弗茨、M. A.韦斯、J.莱文、S.迪拉、E. W.贝尔和 T. E.帕克，“利用光纤进行双向时间
+和频率传递”，《IEEE仪器与测量学报》46卷，209页 (1997年)。
+[25] J. Levine, ”A review of time and frequency transfer methods,” Metrologia 45, S162 (2008).
+<[25] J.莱文，“时间和频率传递方法综述”，《计量学》45卷，S162页 (2008年)。
+[26] H. E. Ives, ”The Doppler Effect from Moving Mirrors,” JOSA 30, 255 (1940).
+<[26] H. E.艾夫斯，“运动镜的多普勒效应”，《美国光学学会会刊》30卷，255页 (1940年)。
+[27] M. Rakhmanov, ”Reflection of light from a moving mirror: derivation of the relativistic Doppler
+formula without Lorentz transformations,” ArXiv:Physics/0605100 (2006).
+<[27] M. 拉赫马诺夫， “运动镜对光的反射: 无需洛伦兹变换推导相对论多普勒公式” ，
+ArXiv:Physics/0605100(2006年)。
+[28] L. C. Sinclair, W. C. Swann, J.-D. Deschênes, H. Bergeron, F. R. Giorgetta, E. Baumann, M. Cermak,
+I. Coddington, and N. R. Newbury, ”Optical system design for femtosecond-level synchronization of clocks,”
+in Slow Light Fast Light Opto-At. Precis. Metrol. IX (SPIE, San Francisco, California, USA, 2016), p. 976308.
+54
+<[28] L. C.辛克莱、W. C.斯旺、J.-D.德谢内斯、H.伯杰龙、F. R.乔尔杰塔、E.鲍曼、M.切尔马克、
+I.科丁顿和 N. R.纽伯里，“用于飞秒级时钟同步的光学系统设计”，载于《慢光快光光原子精密计
+量 IX》(SPIE，美国加利福尼亚州旧金山，2016年)，第 976308页。
+[29] The use of trade names is necessary to specify the experimental results and cannot imply endorse-
+ment by the National Institute of Standards and Technology.
+<[29]使用商品名是为了明确实验结果，并不意味着得到国家标准与技术研究院的认可。
+[30] J. A. Nelder and R. Mead, ”A Simplex Method for FunctionMinimization,” Comput. J. 7, 308 (1965).
+<[30] J. A.内尔德和 R.米德，“一种用于函数最小化的单纯形法”，《计算机杂志》7卷，308页 (1965
+年)。
+[31] K. C. Cossel, E.M.Waxman, F. R. Giorgetta, M. Cermak, I. R. Coddington, D. Hesselius, S. Ruben,W.
+C. Swann, G.-W. Truong, G. B. Rieker, and N. R. Newbury, ”Open-path dual-comb spectroscopy to an airborne
+retroreflector,” Optica 4, 724 (2017).
+<[31] K. C.科塞尔、E. M.韦克斯曼、F. R.乔尔杰塔、M.切尔马克、I. R.科丁顿、D.赫塞利乌斯、
+S.鲁本、W. C.斯旺、G.-W.特鲁昂、G. B.里克和 N. R.纽伯里，“对机载后向反射器的开放路径双
+梳光谱学”，《光学》4卷，724页 (2017年)。
+55

@@ -36,6 +36,9 @@ class RightPanel(QtWidgets.QWidget):
         self.main_window.PIDParameterOptimizationButton.clicked.connect(
             self.open_psd_window
         )
+        self.main_window.powerSamplingCheckBox.toggled.connect(
+            self.on_power_sampling_toggled
+        )
 
     def on_connection_established(self) -> None:
         self.parameters = self.app.parameters
@@ -49,6 +52,7 @@ class RightPanel(QtWidgets.QWidget):
             )
 
         self.parameters.lock.add_callback(highlight_psd_button)
+        self.refresh_power_sampling_status()
 
     def shutdown_server(self) -> None:
         self.app.shutdown()
@@ -59,6 +63,33 @@ class RightPanel(QtWidgets.QWidget):
     def open_device_manager(self) -> None:
         self.app.open_device_manager()
 
+    def refresh_power_sampling_status(self) -> None:
+        status = self.control.exposed_get_power_ab_recording_status()
+        self.update_power_sampling_control(status)
+
+    def update_power_sampling_control(self, status) -> None:
+        running = bool(status.get("running"))
+        path = status.get("path")
+        rate_hz = status.get("rate_hz")
+        checkbox = self.main_window.powerSamplingCheckBox
+        checkbox.blockSignals(True)
+        checkbox.setChecked(running)
+        checkbox.blockSignals(False)
+        rate_text = f"{rate_hz:g} Hz" if isinstance(rate_hz, (int, float)) else "20 Hz"
+        tooltip = f"Power A/B CSV sampling rate: {rate_text}."
+        if path:
+            tooltip += f"\nCurrent output: {path}"
+        checkbox.setToolTip(tooltip)
+
+    def on_power_sampling_toggled(self, enabled: bool) -> None:
+        if not hasattr(self, "control"):
+            return
+        if enabled:
+            status = self.control.exposed_start_power_ab_recording()
+        else:
+            status = self.control.exposed_stop_power_ab_recording()
+        self.update_power_sampling_control(status)
+
 
     def enable_or_disable_panels(self, *args) -> None:
         lock = self.parameters.lock.value
@@ -68,4 +99,3 @@ class RightPanel(QtWidgets.QWidget):
             for panel_name in panel_names:
                 getattr(self.main_window, panel_name).setEnabled(condition)
         enable_panels(("generalPanel",), not lock)
-

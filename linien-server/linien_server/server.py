@@ -42,6 +42,7 @@ from linien_server import __version__
 from linien_server.influxdb import InfluxDBLogger
 from linien_server.noise_analysis import PSDAcquisition
 from linien_server.parameters import Parameters, restore_parameters, save_parameters
+from linien_server.performance_stats import PerformanceStatsLogger
 from linien_server.registers import Registers
 from rpyc.core.protocol import Connection
 from rpyc.utils.server import ThreadedServer
@@ -53,9 +54,41 @@ logger.setLevel(logging.DEBUG)
 
 DEFAULT_DATA_PUSH_SLEEP = 0.001
 RAW_DATA_PUSH_SLEEP = 0.001
+GUI_PUBLISH_RATE_HZ = 100.0
+GUI_PUBLISH_TARGET_INTERVAL_S = 1.0 / GUI_PUBLISH_RATE_HZ
+# The publisher loop also spends time in RPyC, pickle.loads(), and parameter
+# callbacks. Sleeping for the full target interval measured about 74 Hz in practice.
+GUI_PUBLISH_SLEEP_S = 0.007
 PLOT_BATCH_INTERVAL_S = 0.02
 PLOT_BATCH_MAX_SAMPLES = 32
 STATS_AND_HISTORY_UPDATE_INTERVAL_S = 0.05
+
+
+def _should_sleep_after_acquisition_poll(
+    new_data_returned: bool,
+    data_uuid: float | None,
+    expected_uuid: float,
+) -> bool:
+    return (not new_data_returned) or data_uuid != expected_uuid
+
+
+def _build_signal_stats(data_loaded: dict[str, Any]) -> dict[str, float]:
+    stats = {}
+    for signal_name, signal in data_loaded.items():
+        if signal is None:
+            continue
+        try:
+            signal_array = np.asarray(signal, dtype=float)
+        except (TypeError, ValueError):
+            continue
+        if signal_array.size == 0 or not np.all(np.isfinite(signal_array)):
+            continue
+        stats[f"{signal_name}_mean"] = float(np.mean(signal_array))
+        stats[f"{signal_name}_std"] = float(np.std(signal_array))
+        stats[f"{signal_name}_max"] = float(np.max(signal_array))
+        stats[f"{signal_name}_min"] = float(np.min(signal_array))
+    return stats
+
 
 class BaseService(rpyc.Service):
     """
@@ -161,6 +194,7 @@ class RedPitayaControlService(BaseService, LinienControlService):
         super(RedPitayaControlService, self).__init__()
 
         self.registers = Registers(control=self, parameters=self.parameters, host=host)
+        self.performance_stats = PerformanceStatsLogger("server")
         # Connect the acquisition loop to the parameters: Every received value is pushed
         # to `parameters.to_plot`.
         self.exposed_pause_acquisition()
@@ -199,62 +233,135 @@ class RedPitayaControlService(BaseService, LinienControlService):
 
     def _push_acquired_data_to_parameters(self, stop_event: Event):
         last_hash = None
+        last_latest_state_version = 0
         last_stats_and_history_update = 0.0
         while not stop_event.is_set():
-            (
-                new_data_returned,
-                new_hash,
-                data_was_raw,
-                new_data,
-                data_uuid,
-            ) = self.registers.acquisition.exposed_return_data(last_hash)
-            if new_data_returned:
-                last_hash = new_hash
+            self.performance_stats.count("loop_iterations")
             # When a parameter is changed, `pause_acquisition` is set. This means that
             # the we should skip new data until we are sure that it was recorded with
             # the new settings.
-            if not self.parameters.pause_acquisition.value:
-                if data_uuid != self.data_uuid:
+            if self.parameters.pause_acquisition.value:
+                self.performance_stats.flush_if_due()
+                sleep(DEFAULT_DATA_PUSH_SLEEP)
+                continue
+
+            if self.parameters.acquisition_raw_enabled.value:
+                return_data_start = monotonic()
+                (
+                    new_data_returned,
+                    new_hash,
+                    data_was_raw,
+                    new_data,
+                    data_uuid,
+                ) = self.registers.acquisition.exposed_return_data(last_hash)
+                self.performance_stats.duration(
+                    "return_data", monotonic() - return_data_start
+                )
+                if new_data_returned:
+                    self.performance_stats.count("return_data_new")
+                    last_hash = new_hash
+
+                if _should_sleep_after_acquisition_poll(
+                    new_data_returned,
+                    data_uuid,
+                    self.data_uuid,
+                ):
+                    self.performance_stats.flush_if_due()
+                    sleep(DEFAULT_DATA_PUSH_SLEEP)
                     continue
 
                 if data_was_raw:
                     self.parameters.acquisition_raw_data.value = new_data
+                    self.performance_stats.count("raw_data_updates")
+                    self.performance_stats.flush_if_due()
                     sleep(RAW_DATA_PUSH_SLEEP)
                     continue
 
-                data_loaded = pickle.loads(new_data)
-                if not check_plot_data(data_loaded):
-                    logger.error(
-                        "incorrect data received for lock state, ignoring!"
-                    )
-                    continue
-                self.parameters.to_plot.value = new_data
+                self.performance_stats.flush_if_due()
+                sleep(RAW_DATA_PUSH_SLEEP)
+                continue
 
-                now = monotonic()
-                if (
-                    now - last_stats_and_history_update
-                    >= STATS_AND_HISTORY_UPDATE_INTERVAL_S
-                ):
-                    last_stats_and_history_update = now
-                    # generate signal stats
-                    stats = {}
-                    for signal_name, signal in data_loaded.items():
-                        stats[f"{signal_name}_mean"] = np.mean(signal)
-                        stats[f"{signal_name}_std"] = np.std(signal)
-                        stats[f"{signal_name}_max"] = np.max(signal)
-                        stats[f"{signal_name}_min"] = np.min(signal)
-                    self.parameters.signal_stats.value = stats
-                    # update signal history
-                    (
-                        self.parameters.control_signal_history.value,
-                        self.parameters.monitor_signal_history.value,
-                    ) = update_signal_history(
-                        self.parameters.control_signal_history.value,
-                        self.parameters.monitor_signal_history.value,
-                        data_loaded,
-                        self.parameters.control_signal_history_length.value,
+            return_latest_state_start = monotonic()
+            return_latest_state_pickled = getattr(
+                self.registers.acquisition,
+                "exposed_return_latest_state_pickled",
+                None,
+            )
+            data_loaded = None
+            new_data = None
+            if return_latest_state_pickled is not None:
+                (
+                    new_data_returned,
+                    last_latest_state_version,
+                    new_data,
+                    data_uuid,
+                ) = return_latest_state_pickled(last_latest_state_version)
+                if new_data_returned and new_data is not None:
+                    pickle_start = monotonic()
+                    data_loaded = pickle.loads(new_data)
+                    self.performance_stats.duration(
+                        "pickle_loads", monotonic() - pickle_start
                     )
-            sleep(0.001)
+            else:
+                (
+                    new_data_returned,
+                    last_latest_state_version,
+                    data_loaded,
+                    data_uuid,
+                ) = self.registers.acquisition.exposed_return_latest_state(
+                    last_latest_state_version
+                )
+            self.performance_stats.duration(
+                "return_latest_state", monotonic() - return_latest_state_start
+            )
+            if new_data_returned:
+                self.performance_stats.count("return_latest_state_new")
+
+            if _should_sleep_after_acquisition_poll(
+                new_data_returned,
+                data_uuid,
+                self.data_uuid,
+            ):
+                self.performance_stats.flush_if_due()
+                sleep(GUI_PUBLISH_SLEEP_S)
+                continue
+
+            if not check_plot_data(data_loaded):
+                logger.error("incorrect data received for lock state, ignoring!")
+                continue
+
+            if new_data is None:
+                pickle_start = monotonic()
+                new_data = pickle.dumps(data_loaded)
+                self.performance_stats.duration(
+                    "pickle_dumps", monotonic() - pickle_start
+                )
+            self.parameters.to_plot.value = new_data
+            self.performance_stats.count("to_plot_updates")
+
+            now = monotonic()
+            if (
+                now - last_stats_and_history_update
+                >= STATS_AND_HISTORY_UPDATE_INTERVAL_S
+            ):
+                last_stats_and_history_update = now
+                # generate signal stats
+                self.parameters.signal_stats.value = _build_signal_stats(
+                    data_loaded
+                )
+                # update signal history
+                (
+                    self.parameters.control_signal_history.value,
+                    self.parameters.monitor_signal_history.value,
+                ) = update_signal_history(
+                    self.parameters.control_signal_history.value,
+                    self.parameters.monitor_signal_history.value,
+                    data_loaded,
+                    self.parameters.control_signal_history_length.value,
+                )
+                self.performance_stats.count("signal_stats_updates")
+            self.performance_stats.flush_if_due()
+            sleep(GUI_PUBLISH_SLEEP_S)
 
     def _build_kalman_params(self) -> dict:
         """Assemble Kalman filter parameters from ``self.parameters``."""
@@ -347,11 +454,22 @@ class RedPitayaControlService(BaseService, LinienControlService):
 
     def exposed_start_tpfc_tracker(self) -> None:
         """Explicitly start the TPFC Kalman tracker thread."""
-        # self._start_tpfc_tracker()
+        self._start_tpfc_tracker()
 
     def exposed_stop_tpfc_tracker(self) -> None:
         """Explicitly stop the TPFC Kalman tracker thread."""
         self._stop_tpfc_tracker()
+
+    def exposed_start_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+        return self.registers.acquisition.exposed_start_power_ab_recording()
+
+    def exposed_stop_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+        return self.registers.acquisition.exposed_stop_power_ab_recording()
+
+    def exposed_get_power_ab_recording_status(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.registers.acquisition.exposed_get_power_ab_recording_status()
 
     def exposed_start_lock(self):
         self.exposed_pause_acquisition()
@@ -429,6 +547,17 @@ class FakeRedPitayaControlService(BaseService, LinienControlService):
 
     def exposed_write_registers(self):
         pass
+
+    def exposed_start_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+        return {"running": True, "path": None, "rate_hz": None}
+
+    def exposed_stop_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+        return {"running": False, "path": None, "rate_hz": None}
+
+    def exposed_get_power_ab_recording_status(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return {"running": False, "path": None, "rate_hz": None}
 
     def exposed_shutdown(self):
         raise SystemExit()

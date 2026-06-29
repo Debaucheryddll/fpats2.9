@@ -28,7 +28,7 @@ from linien_server.iir_coeffs import make_filter
 
 # Keep automatic filters from opening too wide at high modulation frequencies.
 # This reduces wideband noise spikes when no signal is present.
-AUTO_FILTER_MAX_FREQUENCY_HZ = 100_000
+AUTO_FILTER_MAX_FREQUENCY_HZ = 500_000
 
 
 class Registers:
@@ -60,6 +60,9 @@ class Registers:
 
         self._last_sweep_speed = None
         self._last_raw_acquisition_settings = None
+        self._last_recorded_modulation_frequency = int(
+            self.parameters.modulation_frequency.value
+        )
         self._iir_cache: dict[str, tuple[list[float], list[float]]] = {}
 
         self.parameters.lock.add_callback(self.acquisition.exposed_set_lock_status)
@@ -72,6 +75,9 @@ class Registers:
 
     def write_registers(self):
         """Writes data from `parameters` to the FPGA."""
+        current_modulation_frequency = int(
+            self.parameters.modulation_frequency.value
+        )
 
         def max_(val):
             return val if np.abs(val) <= 8191 else (8191 * val / np.abs(val))
@@ -365,6 +371,28 @@ class Registers:
             self.set_pid(kp, ki, kd, slope, reset=0)
             # self.set_slow_pid(slow_strength, slow_slope)
 
+        # Disabled for interactive GUI tuning: automatically recording fast_a I/Q
+        # whenever the demodulation frequency changes can stall the server/GUI.
+        # Keep _record_fast_a_iq_if_modulation_frequency_changed available for
+        # explicit diagnostics, but do not trigger it from normal register writes.
+        # self._record_fast_a_iq_if_modulation_frequency_changed(
+        #     current_modulation_frequency
+        # )
+
+    def _record_fast_a_iq_if_modulation_frequency_changed(
+        self, modulation_frequency: int
+    ) -> None:
+        if modulation_frequency == self._last_recorded_modulation_frequency:
+            return
+
+        self._last_recorded_modulation_frequency = modulation_frequency
+        if modulation_frequency <= 0 or self.parameters.pid_only_mode.value:
+            return
+
+        self.acquisition.exposed_record_fast_a_iq_average(
+            modulation_frequency
+        )
+
     def set_pid(self, p, i, d, slope, reset=None, request_lock=None):
 
         sign = -1 if slope else 1
@@ -404,6 +432,16 @@ class Registers:
         ``err_calc_power_signal_out``.
         """
         return self.read_csr("err_calc_power_signal_out")
+
+    def read_power_signal_a(self) -> int:
+        """Return the latest channel-A power sample from the error calculator."""
+
+        return self.read_csr("err_calc_power_signal_a_out")
+
+    def read_power_signal_b(self) -> int:
+        """Return the latest channel-B power sample from the error calculator."""
+
+        return self.read_csr("err_calc_power_signal_b_out")
 
     def read_scan_tracker_fsm_state(self) -> int:
         """Return the current scan-tracking FSM state."""

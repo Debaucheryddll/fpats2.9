@@ -5,6 +5,7 @@ import logging
 import numpy as np
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 
 class KalmanFilterTimeFrequency:
@@ -80,17 +81,20 @@ class KalmanFilterTimeFrequency:
         """
         卡尔曼滤波器预测步骤 (三维)。
         """
-        previous_state = self.x.copy()
-        previous_covariance = self.P.copy()
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        if debug_enabled:
+            previous_state = self.x.copy()
+            previous_covariance = self.P.copy()
         self.P = self.F @ self.P @ self.F.T + self.Q
         self.x = self.F @ self.x
-        logger.debug(
-            "KF predict: x_prev=%s P_prev=%s x_pred=%s P_pred=%s",
-            previous_state.flatten(),
-            previous_covariance,
-            self.x.flatten(),
-            self.P,
-        )
+        if debug_enabled:
+            logger.debug(
+                "KF predict: x_prev=%s P_prev=%s x_pred=%s P_pred=%s",
+                previous_state.flatten(),
+                previous_covariance,
+                self.x.flatten(),
+                self.P,
+            )
         return self.x
 
     def update(self, z: float, power_level: float) -> np.ndarray:
@@ -99,15 +103,26 @@ class KalmanFilterTimeFrequency:
         使用动态 R 来处理信号衰落，而不是跳过更新。
         """
 
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
         # --- (关键修改) 动态 R 逻辑 ---
         if power_level < self.power_threshold:
             # 功率低：使用极大的测量噪声 R_fade
             current_R = self.R_fade
-            logger.debug(f"功率 {power_level} < {self.power_threshold}, 使用 R_fade。")
+            if debug_enabled:
+                logger.debug(
+                    "功率 %s < %s, 使用 R_fade。",
+                    power_level,
+                    self.power_threshold,
+                )
         else:
             # 功率高：使用基础测量噪声 R_base
             current_R = self.R_base
-            logger.debug(f"功率 {power_level} >= {self.power_threshold}, 使用 R_base。")
+            if debug_enabled:
+                logger.debug(
+                    "功率 %s >= %s, 使用 R_base。",
+                    power_level,
+                    self.power_threshold,
+                )
         # ---------------------------
 
         # --- 标准三维更新 ---
@@ -126,14 +141,15 @@ class KalmanFilterTimeFrequency:
 
         # y = z - H * x_k^- (y 是 1x1 标量)
         y = z - self.H @ self.x
-        logger.debug(
-            "KF update: z=%s power=%s residual=%s S=%s K=%s",
-            z,
-            power_level,
-            y,
-            S,
-            K,
-        )
+        if debug_enabled:
+            logger.debug(
+                "KF update: z=%s power=%s residual=%s S=%s K=%s",
+                z,
+                power_level,
+                y,
+                S,
+                K,
+            )
 
         # x_k^+ = x_k^- + K * y
         # 当 R 很大 -> S 很大 -> K 很小 -> x 几乎不变 (等于预测值)
@@ -145,12 +161,13 @@ class KalmanFilterTimeFrequency:
         # 当 R 很大 -> K 很小 -> I_KH 接近 I -> P ≈ P_k^-
         # (这不完全对，P 应该 = P_k^-。Joseph Form 在这里是正确的。)
         self.P = (I_KH @ self.P @ I_KH.T) + (K @ current_R @ K.T)
-        logger.debug(
-            "KF update result: x_post=%s P_post=%s R_used=%s",
-            self.x.flatten(),
-            self.P,
-            current_R,
-        )
+        if debug_enabled:
+            logger.debug(
+                "KF update result: x_post=%s P_post=%s R_used=%s",
+                self.x.flatten(),
+                self.P,
+                current_R,
+            )
         return self.x
 
     def get_state(self) -> np.ndarray:

@@ -12,6 +12,7 @@ from linien_server.tracking.fixed_point_utils import FixedPointConverter
 from linien_server.kalman_filter import KalmanFilterTimeFrequency
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 
 class TPFCTrackerService(threading.Thread):
@@ -98,11 +99,13 @@ class TPFCTrackerService(threading.Thread):
         except Exception:  # 读取或转换异常时跳过本周期
             logger.exception("读取误差/功率寄存器失败，跳过本周期。")
             return
-        logger.debug(
-            "TPFC 测量读取: z=%s, P=%s",
-            z_measurement,
-            P_received_power,
-        )
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        if debug_enabled:
+            logger.debug(
+                "TPFC 测量读取: z=%s, P=%s",
+                z_measurement,
+                P_received_power,
+            )
 
         # 保护：如果测量或功率值为 NaN/Inf，则不更新滤波器，避免破坏状态矩阵
         if not np.isfinite(z_measurement) or not np.isfinite(P_received_power):
@@ -136,13 +139,15 @@ class TPFCTrackerService(threading.Thread):
             min_time_uncertainty = 1 / (1 << self.FP_FRAC_BITS)
             time_uncertainty = max(time_uncertainty, min_time_uncertainty)
         power_threshold = self.kf.power_threshold
-        logger.debug(
-            "TPFC 估计值: x_offset=%s, f_offset=%s, time_uncertainty=%s, power_threshold=%s",
-            estimated_X_offset,
-            estimated_F_offset,
-            time_uncertainty,
-            power_threshold,
-        )
+        if debug_enabled:
+            logger.debug(
+                "TPFC 估计值: x_offset=%s, f_offset=%s, "
+                "time_uncertainty=%s, power_threshold=%s",
+                estimated_X_offset,
+                estimated_F_offset,
+                time_uncertainty,
+                power_threshold,
+            )
 
         # 5. 转换为 FPGA 定点数 (写入目标值)
         # 确保输出的定点数能被 PID 正确解析
@@ -170,13 +175,15 @@ class TPFCTrackerService(threading.Thread):
         signed_power_threshold_target = FixedPointConverter.fixed_to_signed_int(
             raw_power_threshold_target, self.FP_WIDTH
         )
-        logger.debug(
-            "TPFC 定点数目标: x=%s, f=%s, time_uncertainty=%s, power_threshold=%s",
-            signed_x_target,
-            signed_f_target,
-            signed_time_uncertain_target,
-            signed_power_threshold_target,
-        )
+        if debug_enabled:
+            logger.debug(
+                "TPFC 定点数目标: x=%s, f=%s, "
+                "time_uncertainty=%s, power_threshold=%s",
+                signed_x_target,
+                signed_f_target,
+                signed_time_uncertain_target,
+                signed_power_threshold_target,
+            )
         # 6. 写入 CSR Storage，更新 PID 的目标设定值
         self.registers.write_kalman_targets(
             raw_x_target,

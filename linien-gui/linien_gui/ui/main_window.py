@@ -24,7 +24,11 @@ import numpy as np
 from linien_client.device import add_device, load_device, update_device
 from linien_common.common import check_plot_data
 from linien_gui.config import N_COLORS, UI_PATH, Color
-from linien_gui.ui.plot_widget import INVALID_POWER
+from linien_gui.power_display import (
+    INVALID_POWER,
+    display_power_to_mw,
+    scale_power_for_display,
+)
 from linien_gui.ui.right_panel import RightPanel
 from linien_gui.ui.spin_box import CustomDoubleSpinBox
 from linien_gui.ui.sweep_control import SweepControlWidget, SweepSlider
@@ -85,6 +89,7 @@ class MainWindow(QtWidgets.QMainWindow):
     importParametersButton: QtWidgets.QPushButton
     newVersionAvailableLabel: QtWidgets.QLabel
     PIDParameterOptimizationButton: QtWidgets.QPushButton
+    powerSamplingCheckBox: QtWidgets.QCheckBox
     settingsToolbox: QtWidgets.QToolBox
     generalPanel: QtWidgets.QWidget
     modSpectroscopyPanel: QtWidgets.QWidget
@@ -110,12 +115,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.exportParametersButton.clicked.connect(self.export_parameters)
         self.importParametersButton.clicked.connect(self.import_parameters)
 
+        def _format_power_mw(value):
+            return f"{value:.6f}"
+
         def display_power(power, element):
             if power == INVALID_POWER:
                 element.hide()
             else:
                 element.show()
-                element.setText(f"{power:.2f}")
+                element.setText(f"{_format_power_mw(display_power_to_mw(power))} mW")
 
         def display_power_channel_1(power):
             el = self.power_channel_1
@@ -292,7 +300,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 return f"{np.mean(value):.2f}"
             return f"{value:.2f}" if isinstance(value, float) else str(value)
 
-        def _format_power_value(value):
+        def _format_power_mw(value):
+            return f"{value:.6f}"
+
+        def _format_power_value(value, channel="a", scale=True, to_mw=False):
             if value is None:
                 return "-"
             if isinstance(value, np.ndarray):
@@ -301,6 +312,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 value = float(value)
             if not np.isfinite(value) or value < 0:
                 return "-"
+            if scale:
+                value = scale_power_for_display(value, channel)
+            if to_mw:
+                value = display_power_to_mw(value)
+                return _format_power_mw(value)
             return f"{value:.2f}"
 
         error_signal = to_plot.get("error_signal")
@@ -328,8 +344,12 @@ class MainWindow(QtWidgets.QMainWindow):
         scan_state_text = state_map.get(scan_state, str(scan_state))
 
         self.errorValueLabel.setText(_format_value(error_signal))
-        self.powerAValueLabel.setText(_format_power_value(power_signal_a))
-        self.powerBValueLabel.setText(_format_power_value(power_signal_b))
+        self.powerAValueLabel.setText(
+            _format_power_value(power_signal_a, "a", to_mw=True)
+        )
+        self.powerBValueLabel.setText(
+            _format_power_value(power_signal_b, "b", to_mw=True)
+        )
         self.kalmanXValueLabel.setText(_format_value(kalman_x))
         self.kalmanFValueLabel.setText(_format_value(kalman_f))
         self.kalmanTValueLabel.setText(_format_value(kalman_t))
@@ -340,7 +360,7 @@ class MainWindow(QtWidgets.QMainWindow):
             _format_power_value(scan_power_level)
         )
         self.scanTrackerPowerThresholdValueLabel.setText(
-            _format_power_value(scan_power_threshold)
+            _format_power_value(scan_power_threshold, scale=False)
         )
         self.pidSetpointValueLabel.setText(_format_value(pid_setpoint))
         self.pidKpValueLabel.setText(_format_value(pid_kp))

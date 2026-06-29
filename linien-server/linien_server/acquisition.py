@@ -20,17 +20,19 @@ import logging
 import pickle
 import subprocess
 from datetime import datetime
+from math import sqrt
 from pathlib import Path
 from random import random
-from threading import Event, Thread
-from time import sleep
+from threading import Event, Lock, Thread
+from time import monotonic, sleep
 from typing import Any, Optional
 
 import numpy as np
-from linien_common.common import DECIMATION, MAX_N_POINTS
+from linien_common.common import DECIMATION, MAX_N_POINTS, MHz
 from linien_common.config import ACQUISITION_PORT
 from linien_server import csrmap
 from linien_server.csr import PythonCSR
+from linien_server.performance_stats import PerformanceStatsLogger
 from linien_server.tracking.fixed_point_utils import FixedPointConverter
 from pyrp3.board import RedPitaya  # type: ignore
 from pyrp3.instrument import TriggerSource  # type: ignore
@@ -43,6 +45,30 @@ logger.setLevel(logging.DEBUG)
 POWER_FRAC_BITS = 10
 POWER_DENOM_THRESHOLD = 4
 DEMOD_IIR_NOISE_GATE_THRESHOLD = 32
+FAST_ADC_WIDTH = 14
+FAST_IQ_WIDTH = csrmap.csr["fast_a_out_i"][2]
+FAST_IQ_SHIFT = FAST_IQ_WIDTH - FAST_ADC_WIDTH
+FAST_IQ_POWER_SHIFT = ((2 * FAST_IQ_WIDTH + 1) - FAST_IQ_WIDTH) + 1
+FAST_IQ_RECORD_OUTPUT_DIR = Path("/data/testdata")
+FAST_IQ_RECORD_SETTLE_TIME = 1.0
+FAST_IQ_RECORD_TIME = 1.0
+FAST_IQ_RECORD_INTERVAL = 0.01
+POWER_AB_RECORD_OUTPUT_DIR = Path("/data/testdata")
+POWER_AB_RECORD_RATE_HZ = 20.0
+POWER_AB_RECORD_INTERVAL_S = 1.0 / POWER_AB_RECORD_RATE_HZ
+POWER_AB_RECORD_FIELDS = [
+    "timestamp_utc",
+    "elapsed_s",
+    "power_signal_a",
+    "power_signal_b",
+]
+CSR_MONITOR_RATE_HZ = 300.0
+CSR_MONITOR_INTERVAL_S = 1.0 / CSR_MONITOR_RATE_HZ
+CSR_MONITOR_IDLE_SLEEP_S = 0.001
+
+
+def _csr_monitor_due(last_read: float, now: float) -> bool:
+    return (now - last_read) + 1e-12 >= CSR_MONITOR_INTERVAL_S
 
 
 def _to_signed(value: int, width: int) -> int:
@@ -124,6 +150,7 @@ class AcquisitionService(Service):
 
         self.red_pitaya = RedPitaya() # 实例化一个板子对象，是pyrp3库所提供的功能
         self.csr = PythonCSR(self.red_pitaya)
+        self.csr_access_lock = Lock()
         self.csr_queue: list[tuple[str, int]] = []
         self.csr_iir_queue: list[tuple[str, list[float], list[float]]] = []
 
@@ -131,7 +158,20 @@ class AcquisitionService(Service):
         self.data_was_raw = False
         self.data_hash: float | None = None
         self.data_uuid: float | None = None
-        self.power_samples: list[tuple[str, float, float, float]] = []
+        self.latest_state: dict[str, int | float | None] | None = None
+        self.latest_state_version = 0
+        self.latest_state_uuid: float | None = None
+        self.latest_state_lock = Lock()
+        self.power_ab_record_start_monotonic: float | None = None
+        self.power_ab_record_path: Path | None = None
+        self.power_ab_record_stop_event = Event()
+        self.power_ab_record_thread: Thread | None = None
+        # Power samples are not cached by default. GUI power display uses the
+        # real-time ``data`` dictionary returned by read_data().
+        # self.power_samples: list[tuple[str, float, float, float]] = []
+        self.performance_stats = PerformanceStatsLogger("acquisition")
+        self.fast_a_iq_record_generation = 0
+        self.fast_a_iq_record_lock = Lock()
 
         self.locked = False
         self.exposed_set_sweep_speed(9)
@@ -164,16 +204,20 @@ class AcquisitionService(Service):
     def _acquisition_loop(
         self, stop_event: Event, pause_event: Event, skip_next_data_event: Event
     ) -> None:
+        last_csr_monitor_read = 0.0
         while not stop_event.is_set():
+            self.performance_stats.count("loop_iterations")
             had_csr_updates = False
             while self.csr_queue:
                 key, value = self.csr_queue.pop(0)
-                self.csr.set(key, value)
+                self._csr_set(key, value)
+                self.performance_stats.count("csr_set_calls")
                 had_csr_updates = True
 
             while self.csr_iir_queue:
                 name, b, a = self.csr_iir_queue.pop(0)
-                self.csr.set_iir(name, b, a)
+                self._csr_set_iir(name, b, a)
+                self.performance_stats.count("csr_iir_set_calls")
                 had_csr_updates = True
 
             if had_csr_updates:
@@ -185,7 +229,16 @@ class AcquisitionService(Service):
                 continue
 
             if self.read_from_csr:
+                now = monotonic()
+                if not _csr_monitor_due(last_csr_monitor_read, now):
+                    sleep(CSR_MONITOR_IDLE_SLEEP_S)
+                    continue
+                last_csr_monitor_read = now
+                read_start = monotonic()
                 data = self.read_data()
+                self.performance_stats.duration(
+                    "read_data", monotonic() - read_start
+                )
                 is_raw = False
             else:
                 # check that scope is triggered; copied from
@@ -214,12 +267,150 @@ class AcquisitionService(Service):
             if skip_next_data_event.is_set():
                 skip_next_data_event.clear()
             else:
+                if self.read_from_csr and not self.raw_acquisition_enabled:
+                    self._update_latest_state(data)
+
+                pickle_start = monotonic()
                 if self.raw_acquisition_enabled:
                     self.data = pickle.dumps(data_raw)
                 else:
                     self.data = pickle.dumps(data)
+                self.performance_stats.duration(
+                    "pickle_dumps", monotonic() - pickle_start
+                )
                 self.data_was_raw = is_raw
                 self.data_hash = random()
+                self.performance_stats.count("published_data_updates")
+                self.performance_stats.flush_if_due()
+
+    def _csr_get(self, key: str) -> int:
+        with self.csr_access_lock:
+            return int(self.csr.get(key))
+
+    def _csr_get_many(self, keys: list[str]) -> dict[str, int]:
+        with self.csr_access_lock:
+            return self.csr.get_many(keys)
+
+    def _csr_set(self, key: str, value: int) -> None:
+        with self.csr_access_lock:
+            self.csr.set(key, value)
+
+    def _csr_set_iir(self, name: str, b: list[float], a: list[float]) -> None:
+        with self.csr_access_lock:
+            self.csr.set_iir(name, b, a)
+
+    def _update_latest_state(self, state: dict[str, int | float | None]) -> None:
+        with self.latest_state_lock:
+            self.latest_state = state
+            self.latest_state_version += 1
+            self.latest_state_uuid = self.data_uuid
+
+    def _clear_latest_state(self) -> None:
+        with self.latest_state_lock:
+            self.latest_state = None
+            self.latest_state_uuid = None
+
+    def _make_power_ab_record_path(self) -> Path:
+        filename = f"power_ab_samples_{datetime.utcnow():%Y%m%d_%H%M%S_%f}.csv"
+        return POWER_AB_RECORD_OUTPUT_DIR / filename
+
+    def _power_ab_recording_running(self) -> bool:
+        thread = self.power_ab_record_thread
+        if thread is None or self.power_ab_record_stop_event.is_set():
+            return False
+        is_alive = getattr(thread, "is_alive", None)
+        return True if is_alive is None else bool(is_alive())
+
+    def exposed_get_power_ab_recording_status(self) -> dict[str, str | bool | float | None]:
+        return {
+            "running": self._power_ab_recording_running(),
+            "path": str(self.power_ab_record_path)
+            if self.power_ab_record_path is not None
+            else None,
+            "rate_hz": POWER_AB_RECORD_RATE_HZ,
+        }
+
+    def exposed_start_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+        if self._power_ab_recording_running():
+            return self.exposed_get_power_ab_recording_status()
+
+        self.power_ab_record_start_monotonic = None
+        self.power_ab_record_path = self._make_power_ab_record_path()
+        self.power_ab_record_stop_event = Event()
+        self.power_ab_record_thread = Thread(
+            target=self._power_ab_record_loop,
+            args=(
+                self.power_ab_record_stop_event,
+                self.power_ab_record_path,
+            ),
+            daemon=True,
+        )
+        self.power_ab_record_thread.start()
+        return self.exposed_get_power_ab_recording_status()
+
+    def exposed_stop_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+        thread = self.power_ab_record_thread
+        if thread is not None:
+            self.power_ab_record_stop_event.set()
+            thread.join()
+            self.power_ab_record_thread = None
+        return self.exposed_get_power_ab_recording_status()
+
+    def _snapshot_latest_power_ab(self) -> tuple[float, float] | None:
+        with self.latest_state_lock:
+            if self.latest_state is None:
+                return None
+            power_signal_a = self.latest_state.get("power_signal_a")
+            power_signal_b = self.latest_state.get("power_signal_b")
+        if power_signal_a is None or power_signal_b is None:
+            return None
+        try:
+            return float(power_signal_a), float(power_signal_b)
+        except (TypeError, ValueError):
+            return None
+
+    def _write_power_ab_record_sample(
+        self,
+        writer: csv.DictWriter,
+        sample_monotonic: float,
+        timestamp_utc: str | None = None,
+    ) -> bool:
+        snapshot = self._snapshot_latest_power_ab()
+        if snapshot is None:
+            return False
+        power_signal_a, power_signal_b = snapshot
+        if self.power_ab_record_start_monotonic is None:
+            self.power_ab_record_start_monotonic = sample_monotonic
+        elapsed_s = max(0.0, sample_monotonic - self.power_ab_record_start_monotonic)
+        writer.writerow(
+            {
+                "timestamp_utc": timestamp_utc
+                or datetime.utcnow().isoformat(timespec="microseconds"),
+                "elapsed_s": f"{elapsed_s:.9f}",
+                "power_signal_a": f"{power_signal_a:.9f}",
+                "power_signal_b": f"{power_signal_b:.9f}",
+            }
+        )
+        return True
+
+    def _power_ab_record_loop(
+        self,
+        stop_event: Event,
+        output_path: Path,
+    ) -> None:
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            with output_path.open("w", newline="") as csv_file:
+                writer = csv.DictWriter(csv_file, fieldnames=POWER_AB_RECORD_FIELDS)
+                writer.writeheader()
+                while not stop_event.is_set():
+                    if self._write_power_ab_record_sample(writer, monotonic()):
+                        csv_file.flush()
+                    stop_event.wait(POWER_AB_RECORD_INTERVAL_S)
+                if self._write_power_ab_record_sample(writer, monotonic()):
+                    csv_file.flush()
+        except OSError:
+            logger.exception("Failed to record power A/B samples to %s", output_path)
 
     def _read_slow_data(self, power_a_raw: int, power_b_raw: int) -> dict[str, int | float | None]:
         slow_keys = [
@@ -232,7 +423,7 @@ class AcquisitionService(Service):
             "logic_pid_ki",
             "logic_pid_kd",
         ]
-        slow_raw = self.csr.get_many(slow_keys)
+        slow_raw = self._csr_get_many(slow_keys)
 
         scan_tracker_state = int(slow_raw["scan_tracker_fsm_state"])
         scan_tracker_power_level = FixedPointConverter.fixed_to_unsigned_float(
@@ -267,13 +458,15 @@ class AcquisitionService(Service):
         fast_keys = [
             "err_calc_out_e",
             "err_calc_power_signal_out",
+            "err_calc_power_signal_a_out",
+            "err_calc_power_signal_b_out",
             # "logic_control_signal",
             # "scan_tracker_time_command_out",
             # "kalman_targets_x_target_cmd",
             # "kalman_targets_f_target_cmd",
             # "kalman_targets_t_target_cmd",
         ]
-        raw_values = self.csr.get_many(fast_keys)
+        raw_values = self._csr_get_many(fast_keys)
 
         error_signal = _get_signed_from_raw("err_calc_out_e", raw_values)
         if error_signal is None:
@@ -283,11 +476,17 @@ class AcquisitionService(Service):
         power_signal = FixedPointConverter.fixed_to_unsigned_float(
             power_signal_raw, csrmap.csr["err_calc_power_signal_out"][2], POWER_FRAC_BITS
         )
-        power_a_raw, power_b_raw = _split_power_by_error_raw(
-            power_signal_raw, error_signal
+        power_a_raw = int(raw_values["err_calc_power_signal_a_out"])
+        power_b_raw = int(raw_values["err_calc_power_signal_b_out"])
+        power_signal_a = FixedPointConverter.fixed_to_unsigned_float(
+            power_a_raw,
+            csrmap.csr["err_calc_power_signal_a_out"][2],
+            POWER_FRAC_BITS,
         )
-        power_signal_a, power_signal_b = _split_power_by_error(
-            power_signal_raw, error_signal
+        power_signal_b = FixedPointConverter.fixed_to_unsigned_float(
+            power_b_raw,
+            csrmap.csr["err_calc_power_signal_b_out"][2],
+            POWER_FRAC_BITS,
         )
         # control_signal = _get_signed_from_raw("logic_control_signal", raw_values)
         # if control_signal is None:
@@ -314,10 +513,12 @@ class AcquisitionService(Service):
             # "kalman_t_target": kalman_t,
         }
         data.update(self.slow_data_cache)
-        timestamp = datetime.utcnow().isoformat()
-        self.power_samples.append(
-            (timestamp, power_signal, power_signal_a, power_signal_b)
-        )
+        # Runtime power-history caching is disabled to avoid unnecessary memory
+        # growth and per-sample append overhead.
+        # timestamp = datetime.utcnow().isoformat()
+        # self.power_samples.append(
+        #     (timestamp, power_signal, power_signal_a, power_signal_b)
+        # )
         return data
 
     def read_data_raw(
@@ -380,6 +581,226 @@ class AcquisitionService(Service):
 
         self.red_pitaya.scope.rearm(trigger_source=TriggerSource.ext_posedge)
 
+    def _fast_a_iq_record_is_current(self, generation: int) -> bool:
+        with self.fast_a_iq_record_lock:
+            return generation == self.fast_a_iq_record_generation
+
+    def exposed_record_fast_a_iq_average(
+        self,
+        modulation_frequency_word: int,
+        settle_time: float = FAST_IQ_RECORD_SETTLE_TIME,
+        record_time: float = FAST_IQ_RECORD_TIME,
+        sample_interval: float = FAST_IQ_RECORD_INTERVAL,
+        output_dir: str = str(FAST_IQ_RECORD_OUTPUT_DIR),
+    ) -> None:
+        with self.fast_a_iq_record_lock:
+            self.fast_a_iq_record_generation += 1
+            generation = self.fast_a_iq_record_generation
+
+        thread = Thread(
+            target=self._record_fast_a_iq_average,
+            args=(
+                generation,
+                int(modulation_frequency_word),
+                float(settle_time),
+                float(record_time),
+                float(sample_interval),
+                output_dir,
+            ),
+            daemon=True,
+        )
+        thread.start()
+
+    def _record_fast_a_iq_average(
+        self,
+        generation: int,
+        modulation_frequency_word: int,
+        settle_time: float,
+        record_time: float,
+        sample_interval: float,
+        output_dir: str,
+    ) -> None:
+        try:
+            settle_time = max(0.0, settle_time)
+            record_time = max(0.0, record_time)
+            sample_interval = max(0.001, sample_interval)
+            modulation_frequency_mhz = modulation_frequency_word / MHz
+
+            logger.info(
+                "Scheduling fast_a_out_i/q record for %.6f MHz: settle %.3fs, "
+                "record %.3fs",
+                modulation_frequency_mhz,
+                settle_time,
+                record_time,
+            )
+
+            sleep(settle_time)
+            if not self._fast_a_iq_record_is_current(generation):
+                return
+
+            samples: list[dict[str, float | int | str]] = []
+            start_time = monotonic()
+            deadline = start_time + record_time
+            sample_idx = 0
+
+            while monotonic() < deadline:
+                if not self._fast_a_iq_record_is_current(generation):
+                    return
+
+                sample_keys = ["fast_a_out_i", "fast_a_out_q"]
+                if _has_csr("err_calc_power_signal_a_out"):
+                    sample_keys.append("err_calc_power_signal_a_out")
+                raw_values = self._csr_get_many(sample_keys)
+
+                i_value = _get_signed_from_raw("fast_a_out_i", raw_values)
+                q_value = _get_signed_from_raw("fast_a_out_q", raw_values)
+                if i_value is None or q_value is None:
+                    logger.warning("fast_a_out_i/q CSR is not available")
+                    return
+
+                iq_power_full = i_value * i_value + q_value * q_value
+                estimated_power_raw = iq_power_full >> FAST_IQ_POWER_SHIFT
+                power_a_raw = (
+                    int(raw_values["err_calc_power_signal_a_out"])
+                    if "err_calc_power_signal_a_out" in raw_values
+                    else ""
+                )
+                power_a = (
+                    FixedPointConverter.fixed_to_unsigned_float(
+                        power_a_raw,
+                        csrmap.csr["err_calc_power_signal_a_out"][2],
+                        POWER_FRAC_BITS,
+                    )
+                    if power_a_raw != ""
+                    else ""
+                )
+
+                samples.append(
+                    {
+                        "timestamp_utc": datetime.utcnow().isoformat(
+                            timespec="microseconds"
+                        ),
+                        "row_type": "sample",
+                        "modulation_frequency_word": modulation_frequency_word,
+                        "modulation_frequency_mhz": modulation_frequency_mhz,
+                        "settle_time_s": settle_time,
+                        "record_time_s": record_time,
+                        "sample_interval_s": sample_interval,
+                        "sample_index": sample_idx,
+                        "elapsed_s": monotonic() - start_time,
+                        "fast_a_out_i": i_value,
+                        "fast_a_out_q": q_value,
+                        "fast_a_out_i_adc_counts": i_value / (1 << FAST_IQ_SHIFT),
+                        "fast_a_out_q_adc_counts": q_value / (1 << FAST_IQ_SHIFT),
+                        "iq_power_full": iq_power_full,
+                        "estimated_power_raw_from_iq": estimated_power_raw,
+                        "estimated_power_from_iq": estimated_power_raw
+                        / (1 << POWER_FRAC_BITS),
+                        "power_signal_a_raw": power_a_raw,
+                        "power_signal_a": power_a,
+                        "fast_a_out_i_rms_adc_counts": "",
+                        "fast_a_out_q_rms_adc_counts": "",
+                        "iq_magnitude_rms_adc_counts": "",
+                    }
+                )
+                sample_idx += 1
+
+                remaining = deadline - monotonic()
+                if remaining > 0:
+                    sleep(min(sample_interval, remaining))
+
+            if not samples or not self._fast_a_iq_record_is_current(generation):
+                return
+
+            def average(key: str) -> float | str:
+                values = [
+                    float(row[key])
+                    for row in samples
+                    if row.get(key) not in ("", None)
+                ]
+                return sum(values) / len(values) if values else ""
+
+            mean_i_square = (
+                sum(float(row["fast_a_out_i"]) ** 2 for row in samples)
+                / len(samples)
+            )
+            mean_q_square = (
+                sum(float(row["fast_a_out_q"]) ** 2 for row in samples)
+                / len(samples)
+            )
+            scale = 1 << FAST_IQ_SHIFT
+            actual_record_time = monotonic() - start_time
+            summary = {
+                "timestamp_utc": datetime.utcnow().isoformat(
+                    timespec="microseconds"
+                ),
+                "row_type": "average",
+                "modulation_frequency_word": modulation_frequency_word,
+                "modulation_frequency_mhz": modulation_frequency_mhz,
+                "settle_time_s": settle_time,
+                "record_time_s": record_time,
+                "sample_interval_s": sample_interval,
+                "sample_index": len(samples),
+                "elapsed_s": actual_record_time,
+                "fast_a_out_i": average("fast_a_out_i"),
+                "fast_a_out_q": average("fast_a_out_q"),
+                "fast_a_out_i_adc_counts": average("fast_a_out_i_adc_counts"),
+                "fast_a_out_q_adc_counts": average("fast_a_out_q_adc_counts"),
+                "iq_power_full": average("iq_power_full"),
+                "estimated_power_raw_from_iq": average(
+                    "estimated_power_raw_from_iq"
+                ),
+                "estimated_power_from_iq": average("estimated_power_from_iq"),
+                "power_signal_a_raw": average("power_signal_a_raw"),
+                "power_signal_a": average("power_signal_a"),
+                "fast_a_out_i_rms_adc_counts": sqrt(mean_i_square) / scale,
+                "fast_a_out_q_rms_adc_counts": sqrt(mean_q_square) / scale,
+                "iq_magnitude_rms_adc_counts": sqrt(
+                    mean_i_square + mean_q_square
+                )
+                / scale,
+            }
+
+            output_path = Path(output_dir)
+            output_path.mkdir(parents=True, exist_ok=True)
+            filename = (
+                f"fast_a_iq_modfreq_{datetime.utcnow():%Y%m%d_%H%M%S_%f}.csv"
+            )
+            csv_path = output_path / filename
+
+            fieldnames = [
+                "timestamp_utc",
+                "row_type",
+                "modulation_frequency_word",
+                "modulation_frequency_mhz",
+                "settle_time_s",
+                "record_time_s",
+                "sample_interval_s",
+                "sample_index",
+                "elapsed_s",
+                "fast_a_out_i",
+                "fast_a_out_q",
+                "fast_a_out_i_adc_counts",
+                "fast_a_out_q_adc_counts",
+                "iq_power_full",
+                "estimated_power_raw_from_iq",
+                "estimated_power_from_iq",
+                "power_signal_a_raw",
+                "power_signal_a",
+                "fast_a_out_i_rms_adc_counts",
+                "fast_a_out_q_rms_adc_counts",
+                "iq_magnitude_rms_adc_counts",
+            ]
+            with csv_path.open("w", newline="") as csv_file:
+                writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
+                writer.writeheader()
+                writer.writerows(samples)
+                writer.writerow(summary)
+
+            logger.info("Wrote fast_a_out_i/q record to %s", csv_path)
+        except Exception:
+            logger.exception("Failed to record fast_a_out_i/q")
+
     def exposed_return_data(self, last_hash: Optional[float]) -> tuple[
         bool,
         float | None,
@@ -393,6 +814,56 @@ class AcquisitionService(Service):
             return False, None, None, None, None
         else:
             return True, self.data_hash, self.data_was_raw, self.data, self.data_uuid
+
+    def exposed_return_latest_state(
+        self,
+        last_version: int,
+    ) -> tuple[
+        bool,
+        int,
+        dict[str, int | float | None] | None,
+        float | None,
+    ]:
+        with self.latest_state_lock:
+            no_state_available = self.latest_state is None
+            state_not_changed = self.latest_state_version == last_version
+            if no_state_available or state_not_changed or self.pause_event.is_set():
+                return (
+                    False,
+                    self.latest_state_version,
+                    None,
+                    self.latest_state_uuid,
+                )
+            return (
+                True,
+                self.latest_state_version,
+                self.latest_state,
+                self.latest_state_uuid,
+            )
+
+    def exposed_return_latest_state_pickled(
+        self,
+        last_version: int,
+    ) -> tuple[bool, int, bytes | None, float | None]:
+        (
+            new_state_returned,
+            latest_state_version,
+            latest_state,
+            latest_state_uuid,
+        ) = self.exposed_return_latest_state(last_version)
+        if not new_state_returned or latest_state is None:
+            return (
+                False,
+                latest_state_version,
+                None,
+                latest_state_uuid,
+            )
+        return (
+            True,
+            latest_state_version,
+            pickle.dumps(latest_state),
+            latest_state_uuid,
+        )
 
     def exposed_set_sweep_speed(self, speed):
         self.sweep_speed = speed
@@ -412,7 +883,7 @@ class AcquisitionService(Service):
         self.dual_channel = dual_channel
 
     def exposed_get_csr(self, key: str) -> int:
-        return int(self.csr.get(key))
+        return self._csr_get(key)
 
     def exposed_set_csr(self, key: str, value: int) -> None:
         self.csr_queue.append((key, value))
@@ -425,35 +896,23 @@ class AcquisitionService(Service):
     def exposed_stop_acquisition(self) -> None:
         self.stop_event.set()
         self.thread.join()
-        if self.power_samples:
-            output_dir = Path("/usr/share/plot_data")
-            output_dir.mkdir(parents=True, exist_ok=True)
-            filename = f"{datetime.utcnow():%Y%m%d_%H%M%S_%f}.csv"
-            output_path = output_dir / filename
-            with output_path.open("w", newline="") as csv_file:
-                writer = csv.writer(csv_file)
-                writer.writerow(
-                    [
-                        "timestamp_utc",
-                        "power_signal",
-                        "power_signal_a",
-                        "power_signal_b",
-                    ]
-                )
-                writer.writerows(self.power_samples)
-            self.power_samples.clear()
+        # Power sample caching is disabled by default.
+        # if self.power_samples:
+        #     self.power_samples.clear()
         start_nginx()
 
     def exposed_pause_acquisition(self):
         self.pause_event.set()
         self.data_hash = None
         self.data = None
+        self._clear_latest_state()
 
     def exposed_continue_acquisition(self, uuid: Optional[float]) -> None:
         # resetting data here is not strictly required but we want to be on the safe
         # side
         self.data_hash = None
         self.data = None
+        self._clear_latest_state()
         self.pause_event.clear()
         self.data_uuid = uuid
         # if we are sweeping, we have to skip one data set because an incomplete sweep

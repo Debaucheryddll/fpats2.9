@@ -1,0 +1,3 @@
+definition,fwhm_delay_ps,zero_crossing_centered_ps,zero_crossing_relative_to_V1_peak_ps,linear_slope_per_ps_near_zero,linear_intercept_near_zero
+power as |V|,0.6227215756970295,-0.01992711487513574,0.29143367297337897,-11.27332360121731,-0.209691970162241
+sqrt(power) as |V| amplitude,0.6227215756970295,-0.01992921972494284,0.2914315681235719,-6.965708397702864,-0.13951102158855044

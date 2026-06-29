@@ -21,6 +21,8 @@ class ErrorSignalCalculator(Module, AutoCSR):
         self.q_b = Signal((width, True))
         self.out_e = Signal((width, True))  # 最终的误差信号 E
         self.power_signal_out = Signal(width, name="power_signal_out")
+        self.power_signal_a_out = Signal(width, name="power_signal_a_out")
+        self.power_signal_b_out = Signal(width, name="power_signal_b_out")
 
         self.signal_in = []
         self.signal_out = [self.out_e, self.power_signal_out]
@@ -32,6 +34,8 @@ class ErrorSignalCalculator(Module, AutoCSR):
         self.csr_out_e = CSRStatus(width, name="out_e")
         # 寄存器 2: 功率信号 P (我们使用 'denominator' 作为代理)
         self.csr_power_signal_out = CSRStatus(width, name="power_signal_out")
+        self.csr_power_signal_a_out = CSRStatus(width, name="power_signal_a_out")
+        self.csr_power_signal_b_out = CSRStatus(width, name="power_signal_b_out")
         # --- 2. 内部信号 ---
         mag_a = Signal(width)
         mag_b = Signal(width)
@@ -51,7 +55,7 @@ class ErrorSignalCalculator(Module, AutoCSR):
         pa_wide = Signal((2 * width + 1, True))
         pb_wide = Signal((2 * width + 1, True))
 
-        self.comb += [
+        self.sync += [
             ia_sq.eq(self.i_a * self.i_a),
             qa_sq.eq(self.q_a * self.q_a),
             ib_sq.eq(self.i_b * self.i_b),
@@ -146,14 +150,71 @@ class ErrorSignalCalculator(Module, AutoCSR):
             ).Elif(~safe_to_divide & ~self.divider.busy, self.out_e.eq(0))
         ]
 
-        denominator_reg = Signal(width)
-        self.sync += [
-            denominator_reg.eq(denominator),
+        POWER_SMOOTH_SHIFT = 3
+
+        def smooth_power(source):
+            filtered = Signal(width)
+            source_pipe = Signal(width)
+            source_signed = Signal((width + 1, True))
+            filtered_signed = Signal((width + 1, True))
+            delta = Signal((width + 1, True))
+            raw_step = Signal((width + 1, True))
+            step = Signal((width + 1, True))
+            next_value = Signal((width + 1, True))
+            filtered_next = Signal(width)
+
+            self.comb += [
+                source_signed.eq(source_pipe),
+                filtered_signed.eq(filtered),
+                delta.eq(source_signed - filtered_signed),
+                raw_step.eq(delta >> POWER_SMOOTH_SHIFT),
+                If(
+                    raw_step == 0,
+                    If(delta > 0, step.eq(1))
+                    .Elif(delta < 0, step.eq(-1))
+                    .Else(step.eq(0)),
+                ).Else(
+                    step.eq(raw_step),
+                ),
+                next_value.eq(filtered_signed + step),
+                If(
+                    next_value < 0,
+                    filtered_next.eq(0),
+                ).Elif(
+                    next_value > ((1 << width) - 1),
+                    filtered_next.eq((1 << width) - 1),
+                ).Else(
+                    filtered_next.eq(next_value[:width]),
+                ),
+            ]
+            self.sync += [
+                source_pipe.eq(source),
+                filtered.eq(filtered_next),
+            ]
+            return filtered
+
+        power_a_filtered = smooth_power(mag_a_scaled)
+        power_b_filtered = smooth_power(mag_b_scaled)
+        power_filtered_wide = Signal(width + 1)
+        power_filtered = Signal(width)
+
+        self.comb += [
+            power_filtered_wide.eq(power_a_filtered + power_b_filtered),
+            If(
+                power_filtered_wide[width],
+                power_filtered.eq((1 << width) - 1),
+            ).Else(
+                power_filtered.eq(power_filtered_wide[:width]),
+            ),
         ]
         self.comb += [
             # 将最终的 E 连接到 PS
             self.csr_out_e.status.eq(self.out_e),
             # 将 P (即 'denominator') 连接到 PS
-            self.csr_power_signal_out.status.eq(denominator_reg),
-            self.power_signal_out.eq(denominator_reg),
+            self.csr_power_signal_out.status.eq(power_filtered),
+            self.csr_power_signal_a_out.status.eq(power_a_filtered),
+            self.csr_power_signal_b_out.status.eq(power_b_filtered),
+            self.power_signal_out.eq(power_filtered),
+            self.power_signal_a_out.eq(power_a_filtered),
+            self.power_signal_b_out.eq(power_b_filtered),
         ]

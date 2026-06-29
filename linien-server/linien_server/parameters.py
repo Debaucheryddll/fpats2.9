@@ -142,8 +142,7 @@ class Parameters:
           - `power_signal`:
               Power signal derived from the error-signal calculator.
           - `power_signal_a` and `power_signal_b`:
-              Power estimates for fast channel A and B derived from the error signal
-              and total power.
+              Power estimates for fast channel A and B read from separate FPGA CSRs.
           - `control_signal`:
               Output of the PID controller.
           - `scan_tracker_state`, `scan_tracker_time_command_out`,
@@ -713,43 +712,43 @@ class Parameters:
         Typically matches TPFCTrackerService loop interval.
         """
 
-        self.tpfc_kalman_proc_noise_t = Parameter(start=1e-1, min_=0, max_=1, restorable=True)
-        """Process noise (time dimension)."""
+        self.tpfc_kalman_proc_noise_t = Parameter(start=0.003, min_=0, max_=1, restorable=True)
+        """Process noise for normalized error E."""
 
-        self.tpfc_kalman_proc_noise_f = Parameter(start=1e-1, min_=0, max_=10, restorable=True)
-        """Process noise (frequency dimension)."""
+        self.tpfc_kalman_proc_noise_f = Parameter(start=0.05, min_=0, max_=10, restorable=True)
+        """Process noise for the normalized-error slope dE/dt."""
 
-        self.tpfc_kalman_proc_noise_drift = Parameter(start=1e-2, min_=0, max_=1, restorable=True)
-        """Process noise (frequency drift dimension)."""
+        self.tpfc_kalman_proc_noise_drift = Parameter(start=0.3, min_=0, max_=1, restorable=True)
+        """Process noise for the normalized-error curvature d2E/dt2."""
 
         self.tpfc_kalman_meas_noise_base = Parameter(start=1e-2, min_=0, max_=1.0, restorable=True)
-        """Base measurement noise std dev (seconds)."""
+        """Base measurement noise std dev for normalized error E."""
 
-        self.tpfc_kalman_meas_noise_fade = Parameter(start=1e-1, min_=0, max_=1.0, restorable=True)
-        """Noise during low-power fading conditions."""
+        self.tpfc_kalman_meas_noise_fade = Parameter(start=0.3, min_=0, max_=1.0, restorable=True)
+        """Measurement noise std dev for normalized error E during fades."""
 
         self.tpfc_kalman_power_threshold = Parameter(start=2000, min_=0, max_=65535, restorable=True)
         """Power threshold used to detect fading for dynamic R."""
 
         # ------------- Initial State (x = [t, f, drift]) ------------------
         self.tpfc_kalman_init_t = Parameter(start=0.0, restorable=True)
-        """Initial time offset estimate in seconds."""
+        """Initial normalized error estimate E."""
 
         self.tpfc_kalman_init_f = Parameter(start=0.0, restorable=True)
-        """Initial frequency offset estimate in Hz."""
+        """Initial normalized-error slope estimate dE/dt."""
 
         self.tpfc_kalman_init_d = Parameter(start=0.0, restorable=True)
         """Initial frequency drift estimate."""
 
         # ------------- Initial Covariance Matrix diagonal ------------------
-        self.tpfc_kalman_init_cov_t = Parameter(start=10.0, min_=0, max_=1e6, restorable=True)
-        """Initial covariance for time offset."""
+        self.tpfc_kalman_init_cov_t = Parameter(start=0.0004, min_=0, max_=1e6, restorable=True)
+        """Initial covariance for normalized error E."""
 
-        self.tpfc_kalman_init_cov_f = Parameter(start=10.0, min_=0, max_=1e6, restorable=True)
-        """Initial covariance for frequency offset."""
+        self.tpfc_kalman_init_cov_f = Parameter(start=0.04, min_=0, max_=1e6, restorable=True)
+        """Initial covariance for normalized-error slope dE/dt."""
 
-        self.tpfc_kalman_init_cov_d = Parameter(start=10.0, min_=0, max_=1e6, restorable=True)
-        """Initial covariance for frequency drift."""
+        self.tpfc_kalman_init_cov_d = Parameter(start=1.0, min_=0, max_=1e6, restorable=True)
+        """Initial covariance for normalized-error curvature d2E/dt2."""
 
         self.scan_slew_rate = Parameter(start=40.0, min_=0, max_=500.0, restorable=True)
         self.scan_full_range = Parameter(start=5.0, min_=0, max_=50.0, restorable=True)
