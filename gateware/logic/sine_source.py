@@ -30,14 +30,18 @@ class SineSource(Module, AutoCSR):
         sine_freq=10_000,
         am_freq=0,
         amplitude_scale=0.5,
+        amplitude_reset=None,
         use_am_modulation=True,
     ):
         use_am_modulation = bool(use_am_modulation)
         phase_inc = int(round(sine_freq * (1 << phase_bits) / clk_freq))
         am_phase_inc = int(round(am_freq * (1 << phase_bits) / clk_freq))
         max_amplitude = (1 << (width - 1)) - 1
-        amplitude_scale = max(0.0, min(1.0, float(amplitude_scale)))
-        amplitude = int(round(max_amplitude * amplitude_scale))
+        if amplitude_reset is None:
+            amplitude_scale = max(0.0, min(1.0, float(amplitude_scale)))
+            amplitude = int(round(max_amplitude * amplitude_scale))
+        else:
+            amplitude = max(0, min(max_amplitude, int(amplitude_reset)))
         table_size = 1 << lut_bits
 
         lut = Array(

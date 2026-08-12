@@ -22,17 +22,13 @@ from math import log
 import linien_gui
 import numpy as np
 from linien_client.device import add_device, load_device, update_device
-from linien_common.common import check_plot_data
+from linien_gui.amplitude_display import format_amplitude_value
 from linien_gui.config import N_COLORS, UI_PATH, Color
-from linien_gui.power_display import (
-    INVALID_POWER,
-    display_power_to_mw,
-    scale_power_for_display,
-)
 from linien_gui.ui.right_panel import RightPanel
 from linien_gui.ui.spin_box import CustomDoubleSpinBox
 from linien_gui.ui.sweep_control import SweepControlWidget, SweepSlider
 from linien_gui.utils import color_to_hex, get_linien_app_instance, set_window_icon
+from linien_gui.voltage_calibration import ERROR_SIGNAL_COUNTS_PER_UNIT
 from PyQt5 import QtWidgets, uic
 
 ZOOM_STEP = 0.9
@@ -49,9 +45,6 @@ def sweep_amplitude_to_zoom_step(amplitude):
 
 class MainWindow(QtWidgets.QMainWindow):
     statusbar_unlocked: QtWidgets.QWidget
-    signal_strenghts_unlocked: QtWidgets.QHBoxLayout
-    power_channel_1: QtWidgets.QLabel
-    power_channel_2: QtWidgets.QLabel
     legend_unlocked: QtWidgets.QHBoxLayout
     error1LegendLabel: QtWidgets.QLabel
     error2LegendLabel: QtWidgets.QLabel
@@ -63,27 +56,20 @@ class MainWindow(QtWidgets.QMainWindow):
     sweepSlider: SweepSlider
     sweepStartStopPushButton: QtWidgets.QPushButton
     topLockPanelWidget: QtWidgets.QWidget
-    controlStdLabel: QtWidgets.QLabel
-    errorStdLabel: QtWidgets.QLabel
     errorValueLabel: QtWidgets.QLabel
-    powerAValueLabel: QtWidgets.QLabel
-    powerBValueLabel: QtWidgets.QLabel
-    kalmanXValueLabel: QtWidgets.QLabel
-    kalmanFValueLabel: QtWidgets.QLabel
-    kalmanTValueLabel: QtWidgets.QLabel
-    kalmanPowerThresholdValueLabel: QtWidgets.QLabel
+    amplitudeAValueLabel: QtWidgets.QLabel
+    amplitudeBValueLabel: QtWidgets.QLabel
+    amplitudeSumValueLabel: QtWidgets.QLabel
+    amplitudeSumThresholdValueLabel: QtWidgets.QLabel
+    kalmanRunningValueLabel: QtWidgets.QLabel
+    kalmanMeasurementModeValueLabel: QtWidgets.QLabel
+    kalmanInputTimeOffsetValueLabel: QtWidgets.QLabel
+    kalmanEstimatedTimeOffsetValueLabel: QtWidgets.QLabel
+    kalmanTimeUncertaintyValueLabel: QtWidgets.QLabel
     scanTrackerStateValueLabel: QtWidgets.QLabel
-    scanTrackerTimeValueLabel: QtWidgets.QLabel
+    scanTrackerPowerLevelValueLabel: QtWidgets.QLabel
     pidSetpointValueLabel: QtWidgets.QLabel
-    pidKpValueLabel: QtWidgets.QLabel
-    pidKiValueLabel: QtWidgets.QLabel
-    pidKdValueLabel: QtWidgets.QLabel
-    pidOutputValueLabel: QtWidgets.QLabel
-    controlSignalLegendLabel: QtWidgets.QLabel
-    controlSignalHistoryLegendLabel: QtWidgets.QLabel
     errorSignalLegendLabel: QtWidgets.QLabel
-    monitorSignalHistoryLegendLabel: QtWidgets.QLabel
-    slowSignalHistoryLegendLabel: QtWidgets.QLabel
     rightPanel: RightPanel
     exportParametersButton: QtWidgets.QPushButton
     importParametersButton: QtWidgets.QPushButton
@@ -107,34 +93,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.app = get_linien_app_instance()
         self.app.connection_established.connect(self.on_connection_established)
 
-        self.reset_std_history()
-
         # handle keyboard events
         self.setFocus()
 
         self.exportParametersButton.clicked.connect(self.export_parameters)
         self.importParametersButton.clicked.connect(self.import_parameters)
 
-        def _format_power_mw(value):
-            return f"{value:.6f}"
-
-        def display_power(power, element):
-            if power == INVALID_POWER:
-                element.hide()
-            else:
-                element.show()
-                element.setText(f"{_format_power_mw(display_power_to_mw(power))} mW")
-
-        def display_power_channel_1(power):
-            el = self.power_channel_1
-            display_power(power, el)
-
-        def display_power_channel_2(power):
-            el = self.power_channel_2
-            display_power(power, el)
-
-        self.graphicsView.signal_power1.connect(display_power_channel_1)
-        self.graphicsView.signal_power2.connect(display_power_channel_2)
         self.graphicsView.keyPressed.connect(self.handle_key_press)
 
         # by default we hide it and just show when a new version is available
@@ -146,19 +110,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.parameters.lock.add_callback(self.change_sweep_control_visibility)
 
-        self.app.add_decoded_to_plot_callback(self.update_std)
         self.app.add_decoded_to_plot_callback(self.update_runtime_status)
 
-        self.parameters.pid_on_slow_enabled.add_callback(
-            lambda v: self.slowSignalHistoryLegendLabel.setVisible(v)
-        )
-        self.parameters.dual_channel.add_callback(
-            lambda v: self.monitorSignalHistoryLegendLabel.setVisible(not v)
-        )
-
         self.settingsToolbox.setCurrentIndex(0)
-
-        self.parameters.lock.add_callback(lambda *args: self.reset_std_history())
 
         for color_idx in range(N_COLORS):
             getattr(self.app.settings, f"plot_color_{color_idx}").add_callback(
@@ -188,10 +142,6 @@ class MainWindow(QtWidgets.QMainWindow):
         set_color(self.monitorLegendLabel, Color.MONITOR)
         set_color(self.combinedErrorLegendLabel, Color.ERROR_COMBINED)
         set_color(self.errorSignalLegendLabel, Color.ERROR_COMBINED)
-        set_color(self.controlSignalLegendLabel, Color.CONTROL_SIGNAL)
-        set_color(self.controlSignalHistoryLegendLabel, Color.CONTROL_SIGNAL_HISTORY)
-        set_color(self.slowSignalHistoryLegendLabel, Color.SLOW_HISTORY)
-        set_color(self.monitorSignalHistoryLegendLabel, Color.MONITOR_SIGNAL_HISTORY)
 
     def update_legend_text(self, dual_channel: bool) -> None:
         self.error1LegendLabel.setVisible(dual_channel)
@@ -262,108 +212,91 @@ class MainWindow(QtWidgets.QMainWindow):
             except KeyError:
                 logger.error("Unable to load device from file. Key doesn't exist.")
 
-    def update_std(self, to_plot, max_std_history_length=10):
-        if self.parameters.lock.value and to_plot:
-            if to_plot and check_plot_data(True, to_plot):
-                error_signal = to_plot.get("error_signal")
-                control_signal = to_plot.get("control_signal")
-
-                self.error_std_history.append(np.std(error_signal))
-                self.control_std_history.append(np.std(control_signal))
-
-                self.error_std_history = self.error_std_history[
-                    -max_std_history_length:
-                ]
-                self.control_std_history = self.control_std_history[
-                    -max_std_history_length:
-                ]
-
-                if error_signal is not None and control_signal is not None:
-                    self.errorStdLabel.setText(f"{np.mean(self.error_std_history):.2f}")
-                    self.controlStdLabel.setText(
-                        f"{np.mean(self.control_std_history):.2f}"
-                    )
-
-    def reset_std_history(self):
-        self.error_std_history = []
-        self.control_std_history = []
-
-
     def update_runtime_status(self, to_plot) -> None:
         if not to_plot:
             return
 
-        def _format_value(value):
+        def _format_value(value, decimals=2):
             if value is None:
                 return "-"
             if isinstance(value, np.ndarray):
-                return f"{np.mean(value):.2f}"
-            return f"{value:.2f}" if isinstance(value, float) else str(value)
+                return f"{np.mean(value):.{decimals}f}"
+            if isinstance(value, float):
+                if not np.isfinite(value):
+                    return "-"
+                return f"{value:.{decimals}f}"
+            return str(value)
 
-        def _format_power_mw(value):
-            return f"{value:.6f}"
+        def _format_running(value):
+            if value is None:
+                return "stopped"
+            return "running" if bool(value) else "stopped"
 
-        def _format_power_value(value, channel="a", scale=True, to_mw=False):
+        def _format_normalized_error(value):
             if value is None:
                 return "-"
             if isinstance(value, np.ndarray):
                 value = float(np.mean(value))
-            if not isinstance(value, float):
-                value = float(value)
-            if not np.isfinite(value) or value < 0:
+            try:
+                normalized_error = float(value) / ERROR_SIGNAL_COUNTS_PER_UNIT
+            except (TypeError, ValueError):
                 return "-"
-            if scale:
-                value = scale_power_for_display(value, channel)
-            if to_mw:
-                value = display_power_to_mw(value)
-                return _format_power_mw(value)
-            return f"{value:.2f}"
+            if not np.isfinite(normalized_error):
+                return "-"
+            normalized_error = float(np.clip(normalized_error, -1.0, 1.0))
+            return f"{normalized_error:.4f}"
 
         error_signal = to_plot.get("error_signal")
-        power_signal_a = to_plot.get("power_signal_a")
-        power_signal_b = to_plot.get("power_signal_b")
-        control_signal = to_plot.get("control_signal")
-        kalman_x = to_plot.get("kalman_x_target")
-        kalman_f = to_plot.get("kalman_f_target")
-        kalman_t = to_plot.get("kalman_t_target")
-        kalman_threshold = to_plot.get("kalman_power_threshold")
+        amplitude_signal_a = to_plot.get("amplitude_signal_a")
+        amplitude_signal_b = to_plot.get("amplitude_signal_b")
+        amplitude_signal_sum = to_plot.get("amplitude_signal")
+        amplitude_sum_threshold = to_plot.get("amplitude_sum_threshold")
+        kalman_running = to_plot.get("kalman_running")
+        kalman_measurement_mode = to_plot.get("kalman_measurement_mode")
+        kalman_input_time_offset_fs = to_plot.get("kalman_input_time_offset_fs")
+        kalman_estimated_time_offset_fs = to_plot.get("kalman_estimated_time_offset_fs")
+        kalman_time_uncertainty_fs = to_plot.get("kalman_time_uncertainty_fs")
         scan_state = to_plot.get("scan_tracker_state")
-        scan_time = to_plot.get("scan_tracker_time_command_out")
         scan_power_level = to_plot.get("scan_tracker_power_level")
-        scan_power_threshold = to_plot.get("scan_tracker_power_threshold_acquire")
         pid_setpoint = to_plot.get("pid_setpoint")
-        pid_kp = to_plot.get("pid_kp")
-        pid_ki = to_plot.get("pid_ki")
-        pid_kd = to_plot.get("pid_kd")
 
         state_map = {
             0: "BROAD_SEARCH",
             1: "NARROW_SEARCH",
             2: "LOCKED",
         }
-        scan_state_text = state_map.get(scan_state, str(scan_state))
+        scan_state_text = (
+            "-" if scan_state is None else state_map.get(scan_state, str(scan_state))
+        )
 
-        self.errorValueLabel.setText(_format_value(error_signal))
-        self.powerAValueLabel.setText(
-            _format_power_value(power_signal_a, "a", to_mw=True)
+        self.errorValueLabel.setText(_format_normalized_error(error_signal))
+        self.amplitudeAValueLabel.setText(
+            format_amplitude_value(amplitude_signal_a)
         )
-        self.powerBValueLabel.setText(
-            _format_power_value(power_signal_b, "b", to_mw=True)
+        self.amplitudeBValueLabel.setText(
+            format_amplitude_value(amplitude_signal_b)
         )
-        self.kalmanXValueLabel.setText(_format_value(kalman_x))
-        self.kalmanFValueLabel.setText(_format_value(kalman_f))
-        self.kalmanTValueLabel.setText(_format_value(kalman_t))
-        self.kalmanPowerThresholdValueLabel.setText(_format_value(kalman_threshold))
+        self.amplitudeSumValueLabel.setText(
+            format_amplitude_value(amplitude_signal_sum)
+        )
+        self.amplitudeSumThresholdValueLabel.setText(
+            _format_value(amplitude_sum_threshold)
+        )
+        self.kalmanRunningValueLabel.setText(_format_running(kalman_running))
+        self.kalmanMeasurementModeValueLabel.setText(
+            _format_value(kalman_measurement_mode)
+        )
+        self.kalmanInputTimeOffsetValueLabel.setText(
+            _format_value(kalman_input_time_offset_fs)
+        )
+        self.kalmanEstimatedTimeOffsetValueLabel.setText(
+            _format_value(kalman_estimated_time_offset_fs)
+        )
+        self.kalmanTimeUncertaintyValueLabel.setText(
+            _format_value(kalman_time_uncertainty_fs, decimals=5)
+        )
         self.scanTrackerStateValueLabel.setText(scan_state_text)
-        self.scanTrackerTimeValueLabel.setText(_format_value(scan_time))
         self.scanTrackerPowerLevelValueLabel.setText(
-            _format_power_value(scan_power_level)
-        )
-        self.scanTrackerPowerThresholdValueLabel.setText(
-            _format_power_value(scan_power_threshold, scale=False)
+            _format_value(scan_power_level)
         )
         self.pidSetpointValueLabel.setText(_format_value(pid_setpoint))
-        self.pidKpValueLabel.setText(_format_value(pid_kp))
-        self.pidKiValueLabel.setText(_format_value(pid_ki))
-        self.pidKdValueLabel.setText(_format_value(pid_kd))
-        self.pidOutputValueLabel.setText(_format_value(control_signal))

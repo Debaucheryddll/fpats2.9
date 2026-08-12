@@ -52,15 +52,17 @@ csr_constants = {
 csr = {
     'dna_dna': (28, 0x000, 64, False),
     'err_calc_out_e': (9, 0x000, 25, False),
-    'err_calc_power_signal_out': (9, 0x004, 25, False),
-    'err_calc_power_signal_a_out': (9, 0x008, 25, False),
-    'err_calc_power_signal_b_out': (9, 0x00c, 25, False),
-    'err_calc_out_e_clr': (9, 0x010, 1, True),
-    'err_calc_out_e_max': (9, 0x011, 25, False),
-    'err_calc_out_e_min': (9, 0x015, 25, False),
-    'err_calc_power_signal_out_clr': (9, 0x019, 1, True),
-    'err_calc_power_signal_out_max': (9, 0x01a, 25, False),
-    'err_calc_power_signal_out_min': (9, 0x01e, 25, False),
+    'err_calc_amplitude_signal_out': (9, 0x004, 25, False),
+    'err_calc_amplitude_signal_a_out': (9, 0x008, 25, False),
+    'err_calc_amplitude_signal_b_out': (9, 0x00c, 25, False),
+    'err_calc_amplitude_gain_a': (9, 0x010, 16, True),
+    'err_calc_amplitude_gain_b': (9, 0x012, 16, True),
+    'err_calc_out_e_clr': (9, 0x014, 1, True),
+    'err_calc_out_e_max': (9, 0x015, 25, False),
+    'err_calc_out_e_min': (9, 0x019, 25, False),
+    'err_calc_amplitude_signal_out_clr': (9, 0x01d, 1, True),
+    'err_calc_amplitude_signal_out_max': (9, 0x01e, 25, False),
+    'err_calc_amplitude_signal_out_min': (9, 0x022, 25, False),
     'fast_a_out_i': (0, 0x000, 25, False),
     'fast_a_out_q': (0, 0x004, 25, False),
     'fast_a_y_tap': (0, 0x008, 2, True),
@@ -237,4 +239,4 @@ csr = {
     'xadc_d': (29, 0x00a, 12, False),
 }
 states = ['force', 'di0', 'di1', 'di2', 'di3', 'di4', 'di5', 'di6', 'di7']
-signals = ['zero', 'fast_a_x', 'fast_a_out_i', 'fast_a_out_q', 'fast_b_x', 'fast_b_out_i', 'fast_b_out_q', 'err_calc_out_e', 'err_calc_power_signal_out', 'scopegen_dac_a', 'scopegen_dac_b', 'logic_control_signal', 'scan_tracker_time_command_out']
+signals = ['zero', 'fast_a_x', 'fast_a_out_i', 'fast_a_out_q', 'fast_b_x', 'fast_b_out_i', 'fast_b_out_q', 'err_calc_out_e', 'err_calc_amplitude_signal_out', 'scopegen_dac_a', 'scopegen_dac_b', 'logic_control_signal', 'scan_tracker_time_command_out']

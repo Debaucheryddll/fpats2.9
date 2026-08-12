@@ -9,6 +9,7 @@ from typing import Callable
 logger = logging.getLogger(__name__)
 
 DEFAULT_PERFORMANCE_STATS_PATH = Path("/data/testdata/server_performance_stats.csv")
+PERFORMANCE_STATS_ENABLED = False
 
 DEFAULT_PERFORMANCE_FIELDS = [
     "timestamp_utc",
@@ -46,6 +47,7 @@ class PerformanceStatsLogger:
         flush_interval_s: float = 1.0,
         now_fn: Callable[[], float] = monotonic,
         fields: list[str] | None = None,
+        enabled: bool = True,
     ) -> None:
         self.component = component
         self.output_path = Path(output_path)
@@ -55,7 +57,7 @@ class PerformanceStatsLogger:
         self._last_flush = self.now_fn()
         self._counters: dict[str, int] = defaultdict(int)
         self._durations: dict[str, float] = defaultdict(float)
-        self._enabled = True
+        self._enabled = enabled
 
     def count(self, name: str, amount: int = 1) -> None:
         if self._enabled:

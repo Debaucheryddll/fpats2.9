@@ -166,10 +166,38 @@ class FakePickledLatestStateAcquisition:
         raise AssertionError("server should prefer the pickled latest_state API")
 
 
+class FakeKalmanTracker:
+    def __init__(self, diagnostics):
+        self.diagnostics = diagnostics
+        self.kf = SimpleNamespace(measurement_mode="normal")
+
+    def is_alive(self):
+        return True
+
+    def get_kalman_runtime_diagnostics(self):
+        return self.diagnostics
+
+
+KALMAN_STOPPED_STATUS = {
+    "kalman_running": False,
+    "kalman_measurement_mode": None,
+    "kalman_input_time_offset_fs": None,
+    "kalman_estimated_time_offset_fs": None,
+    "kalman_time_uncertainty_fs": None,
+}
+
+
+def with_kalman_stopped_status(state):
+    data = dict(state)
+    data.update(KALMAN_STOPPED_STATUS)
+    return data
+
+
 def make_one_iteration_service(fake_acquisition, raw_enabled=False):
     service = object.__new__(RedPitayaControlService)
     service.data_uuid = 456.0
     service.registers = SimpleNamespace(acquisition=fake_acquisition)
+    service.tracker_service = None
     service.performance_stats = FakePerformanceStats()
     service.parameters = SimpleNamespace(
         pause_acquisition=SimpleNamespace(value=False),
@@ -227,9 +255,9 @@ class ServerLoadSheddingTest(unittest.TestCase):
     def test_normal_gui_publishing_uses_latest_state(self):
         state = {
             "error_signal": 12,
-            "power_signal": 3.5,
-            "power_signal_a": 2.0,
-            "power_signal_b": 1.5,
+            "amplitude_signal": 3.5,
+            "amplitude_signal_a": 2.0,
+            "amplitude_signal_b": 1.5,
         }
         fake_acquisition = FakeLatestStateAcquisition(state, uuid=456.0)
         service = make_one_iteration_service(fake_acquisition)
@@ -249,10 +277,11 @@ class ServerLoadSheddingTest(unittest.TestCase):
 
         self.assertEqual(fake_acquisition.return_latest_state_calls, 1)
         self.assertEqual(fake_acquisition.return_data_calls, 0)
-        self.assertEqual(pickle.loads(service.parameters.to_plot.value), state)
         self.assertEqual(
-            service.parameters.signal_stats.value["error_signal_mean"], 12
+            pickle.loads(service.parameters.to_plot.value),
+            with_kalman_stopped_status(state),
         )
+        self.assertIsNone(service.parameters.signal_stats.value)
         self.assertIn(
             ("return_latest_state_new", 1), service.performance_stats.counts
         )
@@ -265,9 +294,9 @@ class ServerLoadSheddingTest(unittest.TestCase):
     def test_normal_gui_publishing_prefers_pickled_latest_state_api(self):
         state = {
             "error_signal": 12,
-            "power_signal": 3.5,
-            "power_signal_a": 2.0,
-            "power_signal_b": 1.5,
+            "amplitude_signal": 3.5,
+            "amplitude_signal_a": 2.0,
+            "amplitude_signal_b": 1.5,
         }
         fake_acquisition = FakePickledLatestStateAcquisition(state, uuid=456.0)
         service = make_one_iteration_service(fake_acquisition)
@@ -285,13 +314,19 @@ class ServerLoadSheddingTest(unittest.TestCase):
 
         self.assertEqual(fake_acquisition.return_latest_state_pickled_calls, 1)
         self.assertEqual(fake_acquisition.return_latest_state_calls, 0)
-        self.assertEqual(service.parameters.to_plot.value, fake_acquisition.payload)
-        self.assertEqual(pickle.loads(service.parameters.to_plot.value), state)
+        self.assertNotEqual(
+            service.parameters.to_plot.value,
+            fake_acquisition.payload,
+        )
+        self.assertEqual(
+            pickle.loads(service.parameters.to_plot.value),
+            with_kalman_stopped_status(state),
+        )
 
-    def test_normal_gui_publishing_ignores_none_values_in_signal_stats(self):
+    def test_normal_gui_publishing_leaves_signal_stats_disabled(self):
         state = {
             "error_signal": 12,
-            "power_signal": 3.5,
+            "amplitude_signal": 3.5,
             "control_signal": None,
         }
         fake_acquisition = FakeLatestStateAcquisition(state, uuid=456.0)
@@ -308,11 +343,43 @@ class ServerLoadSheddingTest(unittest.TestCase):
         finally:
             server_module.sleep = original_sleep
 
-        self.assertEqual(pickle.loads(service.parameters.to_plot.value), state)
         self.assertEqual(
-            service.parameters.signal_stats.value["error_signal_mean"], 12
+            pickle.loads(service.parameters.to_plot.value),
+            with_kalman_stopped_status(state),
         )
-        self.assertNotIn("control_signal_mean", service.parameters.signal_stats.value)
+        self.assertIsNone(service.parameters.signal_stats.value)
+
+    def test_normal_gui_publishing_merges_kalman_runtime_diagnostics(self):
+        state = {
+            "error_signal": 12,
+            "amplitude_signal": 3.5,
+        }
+        diagnostics = SimpleNamespace(
+            input_time_offset_fs=-3.25,
+            estimated_time_offset_fs=-2.5,
+            time_uncertainty_fs=0.75,
+        )
+        fake_acquisition = FakeLatestStateAcquisition(state, uuid=456.0)
+        service = make_one_iteration_service(fake_acquisition)
+        service.tracker_service = FakeKalmanTracker(diagnostics)
+        stop_event = Event()
+        original_sleep = server_module.sleep
+
+        def stop_after_first_iteration(_seconds):
+            stop_event.set()
+
+        server_module.sleep = stop_after_first_iteration
+        try:
+            service._push_acquired_data_to_parameters(stop_event)
+        finally:
+            server_module.sleep = original_sleep
+
+        published = pickle.loads(service.parameters.to_plot.value)
+        self.assertTrue(published["kalman_running"])
+        self.assertEqual(published["kalman_measurement_mode"], "normal")
+        self.assertEqual(published["kalman_input_time_offset_fs"], -3.25)
+        self.assertEqual(published["kalman_estimated_time_offset_fs"], -2.5)
+        self.assertEqual(published["kalman_time_uncertainty_fs"], 0.75)
 
     def test_raw_gui_publishing_keeps_legacy_return_data_path(self):
         raw_payload = pickle.dumps((1, 2, 3))

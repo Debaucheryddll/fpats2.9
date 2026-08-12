@@ -15,9 +15,8 @@
 # You should have received a copy of the GNU General Public License
 # along with Linien.  If not, see <http://www.gnu.org/licenses/>.
 
-import pickle
-from time import time
 from collections import deque
+from time import time
 
 import numpy as np
 import pyqtgraph as pg
@@ -26,12 +25,12 @@ from linien_common.common import (
     check_plot_data,
 )
 from linien_gui.config import DEFAULT_PLOT_RATE_LIMIT, N_COLORS, Color
-from linien_gui.power_display import (
-    INVALID_POWER,
-    scale_power_for_curve,
-    scale_power_for_display,
-)
 from linien_gui.utils import get_linien_app_instance
+from linien_gui.voltage_calibration import (
+    AMPLITUDE_COUNTS_PER_VOLT,
+    AMPLITUDE_DISPLAY_FLOOR_VOLTS,
+    ERROR_SIGNAL_COUNTS_PER_UNIT,
+)
 from PyQt5 import QtGui, QtWidgets
 from PyQt5.QtCore import pyqtSignal
 from pyqtgraph.Qt import QtCore
@@ -48,7 +47,6 @@ pg.setConfigOptions(
 
 # relation between counts and 1V
 V = 8192
-FAST_IIR_SHIFT = 11
 
 TARGET_RENDER_FPS = 100
 
@@ -79,8 +77,6 @@ class TimeXAxis(pg.AxisItem):
 
 
 class PlotWidget(pg.PlotWidget):
-    signal_power1 = pyqtSignal(float)
-    signal_power2 = pyqtSignal(float)
     keyPressed = pyqtSignal(int)
 
     def __init__(self, *args, **kwargs):
@@ -118,6 +114,20 @@ class PlotWidget(pg.PlotWidget):
 
         self.getViewBox().setLimits(xMin=0, xMax=2048, yMin=-1, yMax=1)
 
+        # Amplitude A/B use a dedicated fixed 0..2 Vpp axis so the normalized
+        # error signal can retain its independent -1..1 scale on the left axis.
+        self.amplitudeViewBox = pg.ViewBox()
+        self.plotItem.showAxis("right")
+        self.plotItem.scene().addItem(self.amplitudeViewBox)
+        self.plotItem.getAxis("right").linkToView(self.amplitudeViewBox)
+        self.plotItem.getAxis("right").setLabel("Amplitude", units="Vpp")
+        self.amplitudeViewBox.setXLink(self.plotItem.vb)
+        self.amplitudeViewBox.setLimits(xMin=0, xMax=2048, yMin=0, yMax=2)
+        self.amplitudeViewBox.setYRange(0, 2, padding=0)
+        self.amplitudeViewBox.setMouseEnabled(y=False)
+        self.plotItem.vb.sigResized.connect(self._update_amplitude_view_geometry)
+        self._update_amplitude_view_geometry()
+
         # NOTE: increasing the pen width requires OpenGL, otherwise painting gets
         # horribly slow. See: https://github.com/pyqtgraph/pyqtgraph/issues/533
         # OpenGL is enabled in the beginning of this file.
@@ -128,22 +138,6 @@ class PlotWidget(pg.PlotWidget):
 
         self.zeroLine = pg.PlotCurveItem(pen=pg.mkPen("w", width=1))
         self.addItem(self.zeroLine)
-        self.signalStrengthA = pg.PlotCurveItem()
-        self.addItem(self.signalStrengthA)
-        self.signalStrengthA2 = pg.PlotCurveItem()
-        self.addItem(self.signalStrengthA2)
-        self.signalStrengthAFill = pg.FillBetweenItem(
-            self.signalStrengthA, self.signalStrengthA2
-        )
-        self.addItem(self.signalStrengthAFill)
-        self.signalStrengthB = pg.PlotCurveItem()
-        self.addItem(self.signalStrengthB)
-        self.signalStrengthB2 = pg.PlotCurveItem()
-        self.addItem(self.signalStrengthB2)
-        self.signalStrengthBFill = pg.FillBetweenItem(
-            self.signalStrengthB, self.signalStrengthB2
-        )
-        self.addItem(self.signalStrengthBFill)
         self.errorSignal1 = pg.PlotCurveItem()
         self.addItem(self.errorSignal1)
         self.errorSignal2 = pg.PlotCurveItem()
@@ -152,19 +146,10 @@ class PlotWidget(pg.PlotWidget):
         self.addItem(self.combinedErrorSignal)
         self.monitorSignal = pg.PlotCurveItem()
         self.addItem(self.monitorSignal)
-        self.demodulatedIirSignalA = pg.PlotCurveItem()
-        self.addItem(self.demodulatedIirSignalA)
-        self.demodulatedIirSignalB = pg.PlotCurveItem()
-        self.addItem(self.demodulatedIirSignalB)
-
-        self.controlSignal = pg.PlotCurveItem()
-        self.addItem(self.controlSignal)
-        self.controlSignalHistory = pg.PlotCurveItem()
-        self.addItem(self.controlSignalHistory)
-        self.slowHistory = pg.PlotCurveItem()
-        self.addItem(self.slowHistory)
-        self.monitorSignalHistory = pg.PlotCurveItem()
-        self.addItem(self.monitorSignalHistory)
+        self.amplitudeSignalA = pg.PlotCurveItem()
+        self.amplitudeViewBox.addItem(self.amplitudeSignalA)
+        self.amplitudeSignalB = pg.PlotCurveItem()
+        self.amplitudeViewBox.addItem(self.amplitudeSignalB)
 
         self.zeroLine.setData([0, N_POINTS - 1], [0, 0])
         self.errorSignal1.setData([0, N_POINTS - 1], [1, 1])
@@ -194,8 +179,8 @@ class PlotWidget(pg.PlotWidget):
 
         self._should_reposition_reset_view_button = False
         self.error_signal_history = deque(maxlen=N_POINTS)
-        self.power_a_history = deque(maxlen=N_POINTS)
-        self.power_b_history = deque(maxlen=N_POINTS)
+        self.amplitude_a_history = deque(maxlen=N_POINTS)
+        self.amplitude_b_history = deque(maxlen=N_POINTS)
 
     def on_connection_established(self):
         self.parameters = self.app.parameters
@@ -208,9 +193,6 @@ class PlotWidget(pg.PlotWidget):
         self.app.settings.plot_line_width.add_callback(self.on_plot_settings_changed)
         self.app.settings.plot_line_opacity.add_callback(self.on_plot_settings_changed)
 
-        self.control_signal_history_data = self.parameters.control_signal_history.value
-        self.monitor_signal_history_data = self.parameters.monitor_signal_history.value
-
         self.app.add_decoded_to_plot_callback(self.on_new_plot_data_received)
         self.parameters.automatic_mode.add_callback(self.on_automatic_mode_changed)
 
@@ -220,18 +202,8 @@ class PlotWidget(pg.PlotWidget):
         self.errorSignal1.setVisible(False)
         self.errorSignal2.setVisible(False)
         self.monitorSignal.setVisible(False)
-        self.demodulatedIirSignalA.setVisible(False)
-        self.demodulatedIirSignalB.setVisible(False)
-        self.controlSignal.setVisible(False)
-        self.controlSignalHistory.setVisible(False)
-        self.slowHistory.setVisible(False)
-        self.monitorSignalHistory.setVisible(False)
-        self.signalStrengthA.setVisible(False)
-        self.signalStrengthB.setVisible(False)
-        self.signalStrengthA2.setVisible(False)
-        self.signalStrengthB2.setVisible(False)
-        self.signalStrengthAFill.setVisible(False)
-        self.signalStrengthBFill.setVisible(False)
+        self.amplitudeSignalA.setVisible(False)
+        self.amplitudeSignalB.setVisible(False)
 
     def _to_data_coords(self, event):
         pos = self.plotItem.vb.mapSceneToView(event.pos())
@@ -252,20 +224,12 @@ class PlotWidget(pg.PlotWidget):
             self.errorSignal2: Color.ERROR2,
             self.combinedErrorSignal: Color.ERROR_COMBINED,
             self.monitorSignal: Color.MONITOR,
-            self.demodulatedIirSignalA: Color.ERROR1,
-            self.demodulatedIirSignalB: Color.ERROR2,
-            self.controlSignal: Color.CONTROL_SIGNAL,
-            self.controlSignalHistory: Color.CONTROL_SIGNAL_HISTORY,
-            self.slowHistory: Color.SLOW_HISTORY,
-            self.monitorSignalHistory: Color.MONITOR_SIGNAL_HISTORY,
+            self.amplitudeSignalA: Color.ERROR1,
+            self.amplitudeSignalB: Color.ERROR2,
         }.items():
             r, g, b, _ = getattr(self.app.settings, f"plot_color_{color.value}").value
             a = self.app.settings.plot_line_opacity.value
-            style = (
-                QtCore.Qt.DashLine
-                if curve in (self.demodulatedIirSignalA, self.demodulatedIirSignalB)
-                else QtCore.Qt.SolidLine
-            )
+            style = QtCore.Qt.SolidLine
             curve.setPen(pg.mkPen((r, g, b, a), width=pen_width, style=style))
 
     def on_lock_changed(self, *args) -> None:
@@ -320,11 +284,9 @@ class PlotWidget(pg.PlotWidget):
             error_signal_quadrature = to_plot.get("error_signal_quadrature")
             error_signal_2 = to_plot.get("error_signal_2")
             error_signal_2_quadrature = to_plot.get("error_signal_2_quadrature")
-            power_signal = to_plot.get("power_signal")
-            power_signal_a = to_plot.get("power_signal_a")
-            power_signal_b = to_plot.get("power_signal_b")
+            amplitude_signal_a = to_plot.get("amplitude_signal_a")
+            amplitude_signal_b = to_plot.get("amplitude_signal_b")
             monitor_signal = to_plot.get("monitor_signal")
-            control_signal = to_plot.get("control_signal")
 
             def _as_series(signal):
                 if signal is None:
@@ -334,19 +296,6 @@ class PlotWidget(pg.PlotWidget):
                 if isinstance(signal, (list, tuple)):
                     return np.array(signal)
                 return None
-
-            def _emit_power(signal, fallback=INVALID_POWER):
-                if signal is None:
-                    return fallback
-                if isinstance(signal, np.ndarray):
-                    value = float(np.mean(signal))
-                elif isinstance(signal, (list, tuple)):
-                    value = float(np.mean(signal))
-                else:
-                    value = float(signal)
-                if not np.isfinite(value) or value < 0:
-                    return fallback
-                return value
 
             def _series_or_history(signal, history):
                 series = _as_series(signal)
@@ -375,7 +324,8 @@ class PlotWidget(pg.PlotWidget):
 
             self.combinedErrorSignal.setVisible(True)
             self.combinedErrorSignal.setData(
-                list(range(len(error_series))), error_series / V
+                list(range(len(error_series))),
+                error_series / ERROR_SIGNAL_COUNTS_PER_UNIT,
             )
 
             error_quadrature_series = _as_series(error_signal_quadrature)
@@ -408,41 +358,49 @@ class PlotWidget(pg.PlotWidget):
                 self.last_plot_data.append(secondary_series)
             else:
                 self.errorSignal2.setVisible(False)
-            power_a_series = _series_or_history(
-                power_signal_a, self.power_a_history
+            amplitude_a_series = _series_or_history(
+                amplitude_signal_a, self.amplitude_a_history
             )
             if (
                     self.app.settings.show_channel_a.value
-                    and power_a_series is not None
-                    and power_a_series.size > 1
+                    and amplitude_a_series is not None
+                    and amplitude_a_series.size > 1
             ):
-                power_scale = (1 << FAST_IIR_SHIFT)
-                self.demodulatedIirSignalA.setVisible(True)
-                self.demodulatedIirSignalA.setData(
-                    list(range(len(power_a_series))),
-                    scale_power_for_curve(power_a_series, "a") / power_scale,
+                amplitude_a_vpp = amplitude_a_series / AMPLITUDE_COUNTS_PER_VOLT
+                amplitude_a_vpp = np.where(
+                    amplitude_a_vpp < AMPLITUDE_DISPLAY_FLOOR_VOLTS,
+                    0.0,
+                    amplitude_a_vpp,
                 )
-                self.last_plot_data.append(power_a_series)
+                self.amplitudeSignalA.setVisible(True)
+                self.amplitudeSignalA.setData(
+                    list(range(len(amplitude_a_vpp))), amplitude_a_vpp
+                )
+                self.last_plot_data.append(amplitude_a_vpp)
             else:
-                self.demodulatedIirSignalA.setVisible(False)
+                self.amplitudeSignalA.setVisible(False)
 
-            power_b_series = _series_or_history(
-                power_signal_b, self.power_b_history
+            amplitude_b_series = _series_or_history(
+                amplitude_signal_b, self.amplitude_b_history
             )
             if (
                     self.app.settings.show_channel_b.value
-                    and power_b_series is not None
-                    and power_b_series.size > 1
+                    and amplitude_b_series is not None
+                    and amplitude_b_series.size > 1
             ):
-                power_scale = (1 << FAST_IIR_SHIFT)
-                self.demodulatedIirSignalB.setVisible(True)
-                self.demodulatedIirSignalB.setData(
-                    list(range(len(power_b_series))),
-                    scale_power_for_curve(power_b_series, "b") / power_scale,
+                amplitude_b_vpp = amplitude_b_series / AMPLITUDE_COUNTS_PER_VOLT
+                amplitude_b_vpp = np.where(
+                    amplitude_b_vpp < AMPLITUDE_DISPLAY_FLOOR_VOLTS,
+                    0.0,
+                    amplitude_b_vpp,
                 )
-                self.last_plot_data.append(power_b_series)
+                self.amplitudeSignalB.setVisible(True)
+                self.amplitudeSignalB.setData(
+                    list(range(len(amplitude_b_vpp))), amplitude_b_vpp
+                )
+                self.last_plot_data.append(amplitude_b_vpp)
             else:
-                self.demodulatedIirSignalB.setVisible(False)
+                self.amplitudeSignalB.setVisible(False)
 
             monitor_series = _as_series(monitor_signal)
             if monitor_series is not None and monitor_series.size > 1:
@@ -454,33 +412,13 @@ class PlotWidget(pg.PlotWidget):
             else:
                 self.monitorSignal.setVisible(False)
 
-            control_series = _as_series(control_signal)
-            if control_series is not None and control_series.size > 1:
-                self.controlSignal.setVisible(True)
-                self.controlSignal.setData(
-                    list(range(len(control_series))), control_series / V
-                )
-                self.last_plot_data.append(control_series)
-            else:
-                self.controlSignal.setVisible(False)
-            if power_signal_a is not None or power_signal_b is not None:
-                self.signal_power1.emit(
-                    scale_power_for_display(_emit_power(power_signal_a), "a")
-                )
-                self.signal_power2.emit(
-                    scale_power_for_display(_emit_power(power_signal_b), "b")
-                )
-            elif power_signal is not None:
-                self.signal_power1.emit(
-                    scale_power_for_display(_emit_power(power_signal), "a")
-                )
-                self.signal_power2.emit(INVALID_POWER)
-            else:
-                self.signal_power1.emit(INVALID_POWER)
-                self.signal_power2.emit(INVALID_POWER)
-
-
     # called when widget is resized
+    def _update_amplitude_view_geometry(self):
+        self.amplitudeViewBox.setGeometry(self.plotItem.vb.sceneBoundingRect())
+        self.amplitudeViewBox.linkedViewChanged(
+            self.plotItem.vb, self.amplitudeViewBox.XAxis
+        )
+
     def position_reset_view_button(self):
         pos = QtCore.QPoint(
             self.geometry().width() - self.reset_view_button.geometry().width() - 25,

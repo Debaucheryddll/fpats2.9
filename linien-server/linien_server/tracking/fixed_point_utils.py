@@ -1,5 +1,12 @@
 # 文件: linien-server/linien_server/tracking/fixed_point_utils.py
 
+CORDIC_CIRCULAR_GAIN = 1.646760258121
+CORDIC_MAGNITUDE_INPUT_SHIFT = 2
+CORDIC_MAGNITUDE_TO_INPUT_SCALE = (
+    1 << CORDIC_MAGNITUDE_INPUT_SHIFT
+) / CORDIC_CIRCULAR_GAIN
+
+
 class FixedPointConverter:
     """
     用于在 FPGA 的定点数 (Fixed-Point) 和 Python 浮点数 (Float) 之间进行转换的工具。
@@ -35,11 +42,33 @@ class FixedPointConverter:
         return signed_value / (1 << fractional_bits)
 
     @staticmethod
-    def fixed_to_unsigned_float(raw_value: int, width: int, fractional_bits: int) -> float:
+    def fixed_to_unsigned_float(
+        raw_value: int, width: int, fractional_bits: int
+    ) -> float:
         """Convert a raw fixed-point integer to an unsigned float."""
         mask = (1 << width) - 1
         unsigned_value = raw_value & mask
         return unsigned_value / (1 << fractional_bits)
+
+    @staticmethod
+    def cordic_magnitude_to_amplitude(
+        raw_value: int, width: int, fractional_bits: int
+    ) -> float:
+        """Convert a raw CORDIC magnitude into the pre-CORDIC I/Q amplitude."""
+
+        cordic_value = FixedPointConverter.fixed_to_unsigned_float(
+            raw_value, width, fractional_bits
+        )
+        return cordic_value * CORDIC_MAGNITUDE_TO_INPUT_SCALE
+
+    @staticmethod
+    def amplitude_to_cordic_magnitude(
+        amplitude: float, width: int, fractional_bits: int
+    ) -> int:
+        """Convert an input-scale amplitude to the raw CORDIC magnitude scale."""
+
+        cordic_value = amplitude / CORDIC_MAGNITUDE_TO_INPUT_SCALE
+        return FixedPointConverter.float_to_fixed(cordic_value, width, fractional_bits)
 
     @staticmethod
     def fixed_to_signed_int(raw_value: int, width: int) -> int:
@@ -74,7 +103,7 @@ class FixedPointConverter:
         # 例如，Python 中 (-1) % (2**32) 结果为 2**32 - 1
 
         # 3. 结果对 2^W 取模，得到最终的原始整数表示
-        mask = (1 << width)
+        mask = 1 << width
         raw_fixed_point = scaled_value % mask
 
         # 如果输入值非常大导致溢出，它也会正确地在 W 位环绕

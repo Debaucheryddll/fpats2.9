@@ -81,6 +81,21 @@ class PerformanceStatsLoggerTest(unittest.TestCase):
             self.assertTrue(logger.flush_if_due())
             self.assertTrue(output_path.exists())
 
+    def test_disabled_logger_does_not_write(self):
+        with TemporaryDirectory() as tmp_dir:
+            output_path = Path(tmp_dir) / "stats.csv"
+            logger = PerformanceStatsLogger(
+                component="server",
+                output_path=output_path,
+                enabled=False,
+            )
+
+            logger.count("loop_iterations")
+            logger.duration("read_data", 0.01)
+
+            self.assertFalse(logger.flush_if_due(force=True))
+            self.assertFalse(output_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

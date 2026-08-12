@@ -28,13 +28,20 @@ from linien_server.parameters import Parameters
 
 class InfluxDBLogger:
     def __init__(
-        self, credentials: InfluxDBCredentials, parameters: Parameters
+        self,
+        credentials: InfluxDBCredentials,
+        parameters: Parameters,
+        enabled: bool = True,
     ) -> None:
-        self.credentials: InfluxDBCredentials = credentials
+        self._credentials = credentials
         self.parameters: Parameters = parameters
+        self.enabled = enabled
         self.stop_event = Event()
         self.stop_event.set()
-        self.update_connection()
+        self.thread: Thread | None = None
+        self.write_api = None
+        if self.enabled:
+            self.update_connection()
 
     @property
     def credentials(self) -> InfluxDBCredentials:
@@ -45,15 +52,21 @@ class InfluxDBLogger:
         self._credentials = value
         save_credentials(value)
 
-    def update_connection(self) -> InfluxDBClient:
+    def update_connection(self) -> InfluxDBClient | None:
+        if not self.enabled:
+            return None
         client = InfluxDBClient(
             url=self.credentials.url,
             token=self.credentials.token,
             org=self.credentials.org,
         )
         self.write_api = client.write_api(write_options=SYNCHRONOUS)
+        return client
 
-    def start_logging(self, interval: float) -> None:
+    def start_logging(self, interval: float) -> bool:
+        if not self.enabled:
+            self.stop_event.set()
+            return False
         conn_success, message = self.test_connection(self.credentials)
         self.thread = Thread(
             target=self._logging_loop,
@@ -63,12 +76,15 @@ class InfluxDBLogger:
         if conn_success:
             self.stop_event.clear()
             self.thread.start()
+            return True
         else:
             raise ConnectionError(f"Failed to connect to InfluxDB database: {message}")
 
     def stop_logging(self) -> None:
         self.stop_event.set()
-        self.thread.join()
+        if self.thread is not None:
+            self.thread.join()
+            self.thread = None
 
     def _logging_loop(self, interval: float) -> None:
         while not self.stop_event.is_set():
@@ -85,6 +101,8 @@ class InfluxDBLogger:
 
     def test_connection(self, credentials: InfluxDBCredentials) -> tuple[bool, str]:
         """Write empty data to the server to test the connection"""
+        if not self.enabled:
+            return False, "InfluxDB logging is disabled."
         client = InfluxDBClient(
             url=credentials.url,
             token=credentials.token,
@@ -117,6 +135,8 @@ class InfluxDBLogger:
         self, credentials: InfluxDBCredentials, fields: dict[str, ParameterValues]
     ) -> None:
         """Write data to the database"""
+        if not self.enabled or self.write_api is None:
+            return
         self.write_api.write(
             bucket=credentials.bucket,
             org=credentials.org,

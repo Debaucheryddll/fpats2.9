@@ -58,9 +58,9 @@ sys.modules.setdefault("pyrp3.instrument", fake_pyrp3_instrument)
 
 import linien_server.acquisition as acquisition_module
 from linien_server.acquisition import (
-    POWER_AB_RECORD_FIELDS,
-    POWER_AB_RECORD_INTERVAL_S,
-    POWER_AB_RECORD_RATE_HZ,
+    AMPLITUDE_AB_RECORD_FIELDS,
+    AMPLITUDE_AB_RECORD_INTERVAL_S,
+    AMPLITUDE_AB_RECORD_RATE_HZ,
     AcquisitionService,
 )
 
@@ -116,7 +116,7 @@ class AcquisitionLatestStateTest(unittest.TestCase):
 
     def test_update_latest_state_increments_version_and_returns_state(self):
         service = make_service_with_latest_state()
-        state = {"error_signal": 12, "power_signal": 3.5}
+        state = {"error_signal": 12, "amplitude_signal": 3.5}
 
         service._update_latest_state(state)
 
@@ -128,7 +128,7 @@ class AcquisitionLatestStateTest(unittest.TestCase):
 
     def test_return_latest_state_pickled_returns_bytes_for_changed_state(self):
         service = make_service_with_latest_state()
-        state = {"error_signal": 12, "power_signal": 3.5}
+        state = {"error_signal": 12, "amplitude_signal": 3.5}
         service._update_latest_state(state)
 
         changed, version, payload, uuid = service.exposed_return_latest_state_pickled(
@@ -153,6 +153,52 @@ class AcquisitionLatestStateTest(unittest.TestCase):
         self.assertIsNone(payload)
         self.assertEqual(uuid, 123.0)
 
+    def test_read_data_uses_amplitude_csrs_and_restores_cordic_scale(self):
+        service = object.__new__(AcquisitionService)
+        service.slow_data_dirty = False
+        service.slow_data_cache = {"cached_slow_value": 1}
+        requested_keys = []
+        raw_values = {
+            "err_calc_out_e": 0,
+            "err_calc_power_signal_out": 1024,
+            "err_calc_power_signal_a_out": 768,
+            "err_calc_power_signal_b_out": 256,
+            "err_calc_amplitude_signal_out": 1024,
+            "err_calc_amplitude_signal_a_out": 768,
+            "err_calc_amplitude_signal_b_out": 256,
+            "scan_tracker_fsm_state": 2,
+            "scan_tracker_power_level": 1024,
+            "kalman_targets_power_threshold_target_cmd": 512,
+        }
+
+        def get_many(keys):
+            requested_keys.extend(keys)
+            return {key: raw_values[key] for key in keys}
+
+        service._csr_get_many = get_many
+
+        data = service.read_data()
+
+        self.assertIn("err_calc_amplitude_signal_out", requested_keys)
+        self.assertIn("err_calc_amplitude_signal_a_out", requested_keys)
+        self.assertIn("err_calc_amplitude_signal_b_out", requested_keys)
+        self.assertNotIn("err_calc_power_signal_out", requested_keys)
+        self.assertNotIn("power_signal", data)
+        self.assertAlmostEqual(data["amplitude_signal"], 4.0 / 1.646760258121)
+        self.assertAlmostEqual(
+            data["amplitude_signal_a"], 0.75 * 4.0 / 1.646760258121
+        )
+        self.assertAlmostEqual(
+            data["amplitude_signal_b"], 0.25 * 4.0 / 1.646760258121
+        )
+        self.assertEqual(data["scan_tracker_state"], 2)
+        self.assertAlmostEqual(
+            data["scan_tracker_power_level"], 4.0 / 1.646760258121
+        )
+        self.assertAlmostEqual(
+            data["amplitude_sum_threshold"], 2.0 / 1.646760258121
+        )
+
     def test_return_latest_state_suppresses_unchanged_version(self):
         service = make_service_with_latest_state()
         service._update_latest_state({"error_signal": 12})
@@ -176,21 +222,21 @@ class AcquisitionLatestStateTest(unittest.TestCase):
         self.assertIsNone(state)
         self.assertIsNone(uuid)
 
-    def test_power_ab_record_interval_targets_twenty_hz(self):
-        self.assertEqual(POWER_AB_RECORD_RATE_HZ, 20.0)
-        self.assertAlmostEqual(POWER_AB_RECORD_INTERVAL_S, 1.0 / 20.0)
+    def test_amplitude_ab_record_interval_targets_twenty_hz(self):
+        self.assertEqual(AMPLITUDE_AB_RECORD_RATE_HZ, 20.0)
+        self.assertAlmostEqual(AMPLITUDE_AB_RECORD_INTERVAL_S, 1.0 / 20.0)
 
-    def test_power_ab_record_uses_first_valid_sample_as_time_zero(self):
+    def test_amplitude_ab_record_uses_first_valid_sample_as_time_zero(self):
         service = make_service_with_latest_state()
         output = io.StringIO()
-        writer = csv.DictWriter(output, fieldnames=POWER_AB_RECORD_FIELDS)
+        writer = csv.DictWriter(output, fieldnames=AMPLITUDE_AB_RECORD_FIELDS)
         writer.writeheader()
 
         service._update_latest_state(
-            {"power_signal_a": 2.0, "power_signal_b": 0.5}
+            {"amplitude_signal_a": 2.0, "amplitude_signal_b": 0.5}
         )
         self.assertTrue(
-            service._write_power_ab_record_sample(
+            service._write_amplitude_ab_record_sample(
                 writer,
                 sample_monotonic=10.0,
                 timestamp_utc="2026-06-24T00:00:00.000000",
@@ -198,10 +244,10 @@ class AcquisitionLatestStateTest(unittest.TestCase):
         )
 
         service._update_latest_state(
-            {"power_signal_a": 2.5, "power_signal_b": 0.75}
+            {"amplitude_signal_a": 2.5, "amplitude_signal_b": 0.75}
         )
         self.assertTrue(
-            service._write_power_ab_record_sample(
+            service._write_amplitude_ab_record_sample(
                 writer,
                 sample_monotonic=10.025,
                 timestamp_utc="2026-06-24T00:00:00.025000",
@@ -210,22 +256,22 @@ class AcquisitionLatestStateTest(unittest.TestCase):
 
         rows = list(csv.DictReader(io.StringIO(output.getvalue())))
         self.assertEqual(rows[0]["elapsed_s"], "0.000000000")
-        self.assertEqual(rows[0]["power_signal_a"], "2.000000000")
-        self.assertEqual(rows[0]["power_signal_b"], "0.500000000")
+        self.assertEqual(rows[0]["amplitude_signal_a"], "2.000000000")
+        self.assertEqual(rows[0]["amplitude_signal_b"], "0.500000000")
         self.assertEqual(rows[1]["elapsed_s"], "0.025000000")
-        self.assertEqual(rows[1]["power_signal_a"], "2.500000000")
-        self.assertEqual(rows[1]["power_signal_b"], "0.750000000")
+        self.assertEqual(rows[1]["amplitude_signal_a"], "2.500000000")
+        self.assertEqual(rows[1]["amplitude_signal_b"], "0.750000000")
 
-    def test_power_ab_record_skips_until_both_power_values_are_available(self):
+    def test_amplitude_ab_record_skips_until_both_values_are_available(self):
         service = make_service_with_latest_state()
         output = io.StringIO()
-        writer = csv.DictWriter(output, fieldnames=POWER_AB_RECORD_FIELDS)
+        writer = csv.DictWriter(output, fieldnames=AMPLITUDE_AB_RECORD_FIELDS)
         writer.writeheader()
 
-        service._update_latest_state({"power_signal_a": 2.0})
+        service._update_latest_state({"amplitude_signal_a": 2.0})
 
         self.assertFalse(
-            service._write_power_ab_record_sample(
+            service._write_amplitude_ab_record_sample(
                 writer,
                 sample_monotonic=10.0,
                 timestamp_utc="2026-06-24T00:00:00.000000",
@@ -234,7 +280,7 @@ class AcquisitionLatestStateTest(unittest.TestCase):
         self.assertIsNone(service.power_ab_record_start_monotonic)
         self.assertEqual(list(csv.DictReader(io.StringIO(output.getvalue()))), [])
 
-    def test_start_power_ab_recording_is_explicit(self):
+    def test_start_amplitude_ab_recording_is_explicit(self):
         service = make_service_with_latest_state()
         service.power_ab_record_thread = None
         service.power_ab_record_stop_event = Event()
@@ -244,7 +290,7 @@ class AcquisitionLatestStateTest(unittest.TestCase):
         acquisition_module.Thread = FakeRecordThread
 
         try:
-            status = service.exposed_start_power_ab_recording()
+            status = service.exposed_start_amplitude_ab_recording()
         finally:
             acquisition_module.Thread = original_thread
 
@@ -254,25 +300,25 @@ class AcquisitionLatestStateTest(unittest.TestCase):
         self.assertIsNone(service.power_ab_record_start_monotonic)
         self.assertEqual(status["path"], str(service.power_ab_record_path))
 
-    def test_start_power_ab_recording_is_idempotent(self):
+    def test_start_amplitude_ab_recording_is_idempotent(self):
         service = make_service_with_latest_state()
         service.power_ab_record_stop_event = Event()
         service.power_ab_record_path = Path("/tmp/existing.csv")
         service.power_ab_record_thread = FakeJoinableThread()
 
-        status = service.exposed_start_power_ab_recording()
+        status = service.exposed_start_amplitude_ab_recording()
 
         self.assertTrue(status["running"])
         self.assertEqual(status["path"], str(Path("/tmp/existing.csv")))
 
-    def test_stop_power_ab_recording_stops_recorder_when_requested(self):
+    def test_stop_amplitude_ab_recording_stops_recorder_when_requested(self):
         service = make_service_with_latest_state()
         service.power_ab_record_stop_event = Event()
         service.power_ab_record_path = Path("/tmp/power.csv")
         thread = FakeJoinableThread()
         service.power_ab_record_thread = thread
 
-        status = service.exposed_stop_power_ab_recording()
+        status = service.exposed_stop_amplitude_ab_recording()
 
         self.assertFalse(status["running"])
         self.assertEqual(status["path"], str(Path("/tmp/power.csv")))

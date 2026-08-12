@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 import numpy as np
 import rpyc
-from linien_common.common import N_POINTS, check_plot_data, update_signal_history
+from linien_common.common import N_POINTS, check_plot_data
 from linien_common.communication import (
     LinienControlService,
     ParameterValues,
@@ -42,7 +42,10 @@ from linien_server import __version__
 from linien_server.influxdb import InfluxDBLogger
 from linien_server.noise_analysis import PSDAcquisition
 from linien_server.parameters import Parameters, restore_parameters, save_parameters
-from linien_server.performance_stats import PerformanceStatsLogger
+from linien_server.performance_stats import (
+    PERFORMANCE_STATS_ENABLED,
+    PerformanceStatsLogger,
+)
 from linien_server.registers import Registers
 from rpyc.core.protocol import Connection
 from rpyc.utils.server import ThreadedServer
@@ -62,6 +65,8 @@ GUI_PUBLISH_SLEEP_S = 0.007
 PLOT_BATCH_INTERVAL_S = 0.02
 PLOT_BATCH_MAX_SAMPLES = 32
 STATS_AND_HISTORY_UPDATE_INTERVAL_S = 0.05
+SIGNAL_STATS_ENABLED = False
+INFLUXDB_LOGGING_ENABLED = False
 
 
 def _should_sleep_after_acquisition_poll(
@@ -103,7 +108,11 @@ class BaseService(rpyc.Service):
         self._uuid_mapping: dict[Connection, str] = {}
 
         influxdb_credentials = restore_credentials()
-        self.influxdb_logger = InfluxDBLogger(influxdb_credentials, self.parameters)
+        self.influxdb_logger = InfluxDBLogger(
+            influxdb_credentials,
+            self.parameters,
+            enabled=INFLUXDB_LOGGING_ENABLED,
+        )
 
         self.stop_event = Event()
         self.stop_log_event = Event()
@@ -172,9 +181,12 @@ class BaseService(rpyc.Service):
     def exposed_get_influxdb_credentials(self) -> InfluxDBCredentials:
         return self.influxdb_logger.credentials
 
-    def exposed_start_logging(self, interval: float) -> None:
+    def exposed_start_logging(self, interval: float) -> bool:
+        if not self.influxdb_logger.enabled:
+            logger.info("InfluxDB logging is disabled")
+            return False
         logger.info("Starting logging")
-        self.influxdb_logger.start_logging(interval)
+        return self.influxdb_logger.start_logging(interval)
 
     def exposed_stop_logging(self) -> None:
         logger.info("Stopping logging")
@@ -194,7 +206,9 @@ class RedPitayaControlService(BaseService, LinienControlService):
         super(RedPitayaControlService, self).__init__()
 
         self.registers = Registers(control=self, parameters=self.parameters, host=host)
-        self.performance_stats = PerformanceStatsLogger("server")
+        self.performance_stats = PerformanceStatsLogger(
+            "server", enabled=PERFORMANCE_STATS_ENABLED
+        )
         # Connect the acquisition loop to the parameters: Every received value is pushed
         # to `parameters.to_plot`.
         self.exposed_pause_acquisition()
@@ -230,6 +244,62 @@ class RedPitayaControlService(BaseService, LinienControlService):
                 if self.parameters.ping.value == MAX_PING:
                     logger.debug("Further pings will be suppressed")
             sleep(1)
+
+    def _build_kalman_runtime_status(
+        self,
+    ) -> dict[str, bool | float | str | None]:
+        tracker = getattr(self, "tracker_service", None)
+        is_alive = getattr(tracker, "is_alive", lambda: False)
+        running = bool(tracker is not None and is_alive())
+        status: dict[str, bool | float | str | None] = {
+            "kalman_running": running,
+            "kalman_measurement_mode": None,
+            "kalman_input_time_offset_fs": None,
+            "kalman_estimated_time_offset_fs": None,
+            "kalman_time_uncertainty_fs": None,
+        }
+        if not running or tracker is None:
+            return status
+
+        kf = getattr(tracker, "kf", None)
+        measurement_mode = getattr(kf, "measurement_mode", None)
+        if measurement_mode is not None:
+            status["kalman_measurement_mode"] = measurement_mode
+
+        get_diagnostics = getattr(
+            tracker,
+            "get_kalman_runtime_diagnostics",
+            None,
+        )
+        if get_diagnostics is None:
+            return status
+
+        diagnostics = get_diagnostics()
+        if diagnostics is None:
+            return status
+
+        status.update(
+            {
+                "kalman_input_time_offset_fs": (
+                    diagnostics.input_time_offset_fs
+                ),
+                "kalman_estimated_time_offset_fs": (
+                    diagnostics.estimated_time_offset_fs
+                ),
+                "kalman_time_uncertainty_fs": (
+                    diagnostics.time_uncertainty_fs
+                ),
+            }
+        )
+        return status
+
+    def _merge_kalman_runtime_status(
+        self,
+        data_loaded: dict[str, Any],
+    ) -> dict[str, Any]:
+        data_with_kalman_status = dict(data_loaded)
+        data_with_kalman_status.update(self._build_kalman_runtime_status())
+        return data_with_kalman_status
 
     def _push_acquired_data_to_parameters(self, stop_event: Event):
         last_hash = None
@@ -330,6 +400,8 @@ class RedPitayaControlService(BaseService, LinienControlService):
                 logger.error("incorrect data received for lock state, ignoring!")
                 continue
 
+            data_loaded = self._merge_kalman_runtime_status(data_loaded)
+            new_data = None
             if new_data is None:
                 pickle_start = monotonic()
                 new_data = pickle.dumps(data_loaded)
@@ -345,21 +417,11 @@ class RedPitayaControlService(BaseService, LinienControlService):
                 >= STATS_AND_HISTORY_UPDATE_INTERVAL_S
             ):
                 last_stats_and_history_update = now
-                # generate signal stats
-                self.parameters.signal_stats.value = _build_signal_stats(
-                    data_loaded
-                )
-                # update signal history
-                (
-                    self.parameters.control_signal_history.value,
-                    self.parameters.monitor_signal_history.value,
-                ) = update_signal_history(
-                    self.parameters.control_signal_history.value,
-                    self.parameters.monitor_signal_history.value,
-                    data_loaded,
-                    self.parameters.control_signal_history_length.value,
-                )
-                self.performance_stats.count("signal_stats_updates")
+                if SIGNAL_STATS_ENABLED:
+                    self.parameters.signal_stats.value = _build_signal_stats(
+                        data_loaded
+                    )
+                    self.performance_stats.count("signal_stats_updates")
             self.performance_stats.flush_if_due()
             sleep(GUI_PUBLISH_SLEEP_S)
 
@@ -460,16 +522,37 @@ class RedPitayaControlService(BaseService, LinienControlService):
         """Explicitly stop the TPFC Kalman tracker thread."""
         self._stop_tpfc_tracker()
 
-    def exposed_start_power_ab_recording(self) -> dict[str, str | bool | float | None]:
-        return self.registers.acquisition.exposed_start_power_ab_recording()
+    def exposed_start_amplitude_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.registers.acquisition.exposed_start_amplitude_ab_recording()
 
-    def exposed_stop_power_ab_recording(self) -> dict[str, str | bool | float | None]:
-        return self.registers.acquisition.exposed_stop_power_ab_recording()
+    def exposed_stop_amplitude_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.registers.acquisition.exposed_stop_amplitude_ab_recording()
+
+    def exposed_get_amplitude_ab_recording_status(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return (
+            self.registers.acquisition.exposed_get_amplitude_ab_recording_status()
+        )
+
+    def exposed_start_power_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.exposed_start_amplitude_ab_recording()
+
+    def exposed_stop_power_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.exposed_stop_amplitude_ab_recording()
 
     def exposed_get_power_ab_recording_status(
         self,
     ) -> dict[str, str | bool | float | None]:
-        return self.registers.acquisition.exposed_get_power_ab_recording_status()
+        return self.exposed_get_amplitude_ab_recording_status()
 
     def exposed_start_lock(self):
         self.exposed_pause_acquisition()
@@ -548,16 +631,35 @@ class FakeRedPitayaControlService(BaseService, LinienControlService):
     def exposed_write_registers(self):
         pass
 
-    def exposed_start_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+    def exposed_start_amplitude_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
         return {"running": True, "path": None, "rate_hz": None}
 
-    def exposed_stop_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+    def exposed_stop_amplitude_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
         return {"running": False, "path": None, "rate_hz": None}
+
+    def exposed_get_amplitude_ab_recording_status(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return {"running": False, "path": None, "rate_hz": None}
+
+    def exposed_start_power_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.exposed_start_amplitude_ab_recording()
+
+    def exposed_stop_power_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.exposed_stop_amplitude_ab_recording()
 
     def exposed_get_power_ab_recording_status(
         self,
     ) -> dict[str, str | bool | float | None]:
-        return {"running": False, "path": None, "rate_hz": None}
+        return self.exposed_get_amplitude_ab_recording_status()
 
     def exposed_shutdown(self):
         raise SystemExit()

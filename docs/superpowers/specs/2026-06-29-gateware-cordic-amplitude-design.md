@@ -8,9 +8,9 @@ amplitudes in the normalized error calculation.
 
 ## Scope
 
-This change is limited to the gateware implementation and its tests. Existing
-CSR and signal names containing `power_signal` remain unchanged temporarily so
-that server and GUI changes can be made separately.
+The initial change was limited to gateware. The follow-up CSR/server migration
+renames the exported measurements to `amplitude_signal`, applies the CORDIC
+scale correction on the server, and leaves GUI rendering as a separate change.
 
 ## Data Path
 
@@ -53,18 +53,18 @@ amplitude ~= amplitude_raw * 4 / G
           ~= amplitude_raw * 2.42901174
 ```
 
-## Outputs and Compatibility
+## Outputs and Server Scale
 
-The existing outputs remain:
+The exported gateware outputs are:
 
-- `power_signal_a_out`;
-- `power_signal_b_out`;
-- `power_signal_out`;
+- `amplitude_signal_a_out`;
+- `amplitude_signal_b_out`;
+- `amplitude_signal_out`;
 - their corresponding CSR status registers.
 
-Their new semantics are smoothed CORDIC amplitude values rather than truncated
-power values. `power_signal_out` becomes the saturated sum of the two smoothed
-amplitudes.
+The raw CSRs contain smoothed CORDIC magnitudes. The server restores the
+pre-CORDIC I/Q scale using `raw * 4 / G`, then publishes
+`amplitude_signal`, `amplitude_signal_a`, and `amplitude_signal_b`.
 
 ## Error and Startup Behavior
 

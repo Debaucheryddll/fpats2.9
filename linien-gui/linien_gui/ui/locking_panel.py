@@ -46,10 +46,14 @@ class LockingPanel(QtWidgets.QWidget):
     kalmanMeasNoiseBaseSpinBox: QtWidgets.QDoubleSpinBox
     kalmanMeasNoiseFadeSpinBox: QtWidgets.QDoubleSpinBox
     kalmanPowerThresholdSpinBox: CustomSpinBox
-    scanPowerThresholdSpinBox: CustomSpinBox
+    kalmanInitTSpinBox: QtWidgets.QDoubleSpinBox
+    kalmanInitFSpinBox: QtWidgets.QDoubleSpinBox
+    kalmanInitDSpinBox: QtWidgets.QDoubleSpinBox
+    kalmanInitCovTSpinBox: QtWidgets.QDoubleSpinBox
+    kalmanInitCovFSpinBox: QtWidgets.QDoubleSpinBox
+    kalmanInitCovDSpinBox: QtWidgets.QDoubleSpinBox
 
     lock_status_container: LockStatusPanel
-    controlSignalHistoryLengthSpinBox: CustomSpinBox
     lock_status: QtWidgets.QLabel
     stopLockPushButton: QtWidgets.QPushButton
 
@@ -79,7 +83,12 @@ class LockingPanel(QtWidgets.QWidget):
                 self.kalmanMeasNoiseBaseSpinBox,
                 self.kalmanMeasNoiseFadeSpinBox,
                 self.kalmanPowerThresholdSpinBox,
-                self.scanPowerThresholdSpinBox,
+                self.kalmanInitTSpinBox,
+                self.kalmanInitFSpinBox,
+                self.kalmanInitDSpinBox,
+                self.kalmanInitCovTSpinBox,
+                self.kalmanInitCovFSpinBox,
+                self.kalmanInitCovDSpinBox,
         ):
             spin_box.setKeyboardTracking(False)
 
@@ -108,10 +117,24 @@ class LockingPanel(QtWidgets.QWidget):
                 "tpfc_kalman_power_threshold", value
             )
         )
-        self.scanPowerThresholdSpinBox.valueChanged.connect(
-            self.update_scan_power_threshold
+        self.kalmanInitTSpinBox.valueChanged.connect(
+            lambda value: self.update_kalman_param("tpfc_kalman_init_t", value)
         )
-
+        self.kalmanInitFSpinBox.valueChanged.connect(
+            lambda value: self.update_kalman_param("tpfc_kalman_init_f", value)
+        )
+        self.kalmanInitDSpinBox.valueChanged.connect(
+            lambda value: self.update_kalman_param("tpfc_kalman_init_d", value)
+        )
+        self.kalmanInitCovTSpinBox.valueChanged.connect(
+            lambda value: self.update_kalman_param("tpfc_kalman_init_cov_t", value)
+        )
+        self.kalmanInitCovFSpinBox.valueChanged.connect(
+            lambda value: self.update_kalman_param("tpfc_kalman_init_cov_f", value)
+        )
+        self.kalmanInitCovDSpinBox.valueChanged.connect(
+            lambda value: self.update_kalman_param("tpfc_kalman_init_cov_d", value)
+        )
         self.pid_on_slow_strength.setKeyboardTracking(False)
         self.pid_on_slow_strength.valueChanged.connect(
             self.pid_on_slow_strength_changed
@@ -170,9 +193,20 @@ class LockingPanel(QtWidgets.QWidget):
             self.parameters.tpfc_kalman_power_threshold,
             self.kalmanPowerThresholdSpinBox,
         )
+        param2ui(self.parameters.tpfc_kalman_init_t, self.kalmanInitTSpinBox)
+        param2ui(self.parameters.tpfc_kalman_init_f, self.kalmanInitFSpinBox)
+        param2ui(self.parameters.tpfc_kalman_init_d, self.kalmanInitDSpinBox)
         param2ui(
-            self.parameters.scan_power_threshold,
-            self.scanPowerThresholdSpinBox,
+            self.parameters.tpfc_kalman_init_cov_t,
+            self.kalmanInitCovTSpinBox,
+        )
+        param2ui(
+            self.parameters.tpfc_kalman_init_cov_f,
+            self.kalmanInitCovFSpinBox,
+        )
+        param2ui(
+            self.parameters.tpfc_kalman_init_cov_d,
+            self.kalmanInitCovDSpinBox,
         )
         param2ui(
             self.parameters.pid_feedback_to_sine_enabled,
@@ -208,12 +242,6 @@ class LockingPanel(QtWidgets.QWidget):
         if not hasattr(self, "parameters"):
             return
         getattr(self.parameters, name).value = value
-
-    def update_scan_power_threshold(self, value):
-        if not hasattr(self, "parameters"):
-            return
-        self.parameters.scan_power_threshold.value = value
-        self.control.write_registers()
 
     def pid_on_slow_strength_changed(self):
         self.parameters.pid_on_slow_strength.value = self.pid_on_slow_strength.value()

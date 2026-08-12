@@ -27,6 +27,7 @@ from linien_server import kalman_filter
 from linien_server.kalman_filter import KalmanFilterTimeFrequency
 from linien_server.tracking import tpfc_tracker
 from linien_server.tracking.tpfc_tracker import TPFCTrackerService
+from linien_server.tracking.fixed_point_utils import FixedPointConverter
 
 
 class NoDebugLogger:
@@ -56,7 +57,7 @@ class FakeTrackerRegisters:
     def read_error_signal(self):
         return 0
 
-    def read_power_signal(self):
+    def read_amplitude_signal(self):
         return 4096
 
     def write_kalman_targets(self, *targets):
@@ -78,6 +79,17 @@ def make_kalman_params():
 
 
 class KalmanLoggingTest(unittest.TestCase):
+    def test_cordic_amplitude_conversion_round_trips_server_scale(self):
+        amplitude = 2.5
+        raw = FixedPointConverter.amplitude_to_cordic_magnitude(
+            amplitude, width=25, fractional_bits=10
+        )
+        restored = FixedPointConverter.cordic_magnitude_to_amplitude(
+            raw, width=25, fractional_bits=10
+        )
+
+        self.assertAlmostEqual(restored, amplitude, delta=0.003)
+
     def test_kalman_module_overrides_parent_debug_default(self):
         self.assertEqual(kalman_filter.logger.level, logging.INFO)
         self.assertEqual(tpfc_tracker.logger.level, logging.INFO)

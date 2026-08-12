@@ -134,7 +134,14 @@ class LinienApp(QtWidgets.QApplication):
             return
 
         for callback in self._decoded_to_plot_callbacks:
-            callback(decoded)
+            try:
+                callback(decoded)
+            except Exception:
+                logger.exception(
+                    "Decoded plot-data callback %r failed; continuing with the "
+                    "remaining callbacks.",
+                    callback,
+                )
 
     def record_plot_data(self, to_plot: bytes | dict | None) -> None:
         if to_plot is None:

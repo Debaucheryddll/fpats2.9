@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Linien.  If not, see <http://www.gnu.org/licenses/>.
 
-from linien_gui.utils import get_linien_app_instance, param2ui
+from linien_gui.utils import get_linien_app_instance
 from PyQt5 import QtCore, QtWidgets
 
 
@@ -29,10 +29,6 @@ class LockStatusPanel(QtWidgets.QWidget):
     def ready(self):
         self.parent = self.parent()
         self.parent.stopLockPushButton.clicked.connect(self.on_stop_lock)
-        self.parent.controlSignalHistoryLengthSpinBox.setKeyboardTracking(False)
-        self.parent.controlSignalHistoryLengthSpinBox.valueChanged.connect(
-            self.on_control_signal_history_length_changed
-        )
 
     def on_connection_established(self):
         self.parameters = self.app.parameters
@@ -54,11 +50,6 @@ class LockStatusPanel(QtWidgets.QWidget):
         for param in (self.parameters.lock, self.parameters.task):
             param.add_callback(update_status)
 
-        param2ui(
-            self.parameters.control_signal_history_length,
-            self.parent.controlSignalHistoryLengthSpinBox,
-        )
-
     def on_stop_lock(self):
         self.parameters.fetch_additional_signals.value = True
 
@@ -67,8 +58,3 @@ class LockStatusPanel(QtWidgets.QWidget):
             self.parameters.task.value = None
 
         self.control.exposed_start_sweep()
-
-    def on_control_signal_history_length_changed(self):
-        self.parameters.control_signal_history_length.value = (
-            self.parent.controlSignalHistoryLengthSpinBox.value()
-        )

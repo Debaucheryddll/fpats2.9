@@ -681,10 +681,10 @@
           </item>
           <item row="6" column="0">
            <widget class="QLabel" name="kalmanPowerThresholdLabel">
-            <property name="text">
-             <string>Power threshold</string>
-            </property>
-           </widget>
+             <property name="text">
+              <string>Amplitude A+B threshold (counts)</string>
+             </property>
+            </widget>
           </item>
           <item row="6" column="1">
            <widget class="CustomSpinBox" name="kalmanPowerThresholdSpinBox">
@@ -696,20 +696,141 @@
             </property>
            </widget>
           </item>
-           <item row="7" column="0">
-           <widget class="QLabel" name="scanPowerThresholdLabel">
+          <item row="7" column="0">
+           <widget class="QLabel" name="kalmanInitTLabel">
             <property name="text">
-             <string>Scan power threshold</string>
+             <string>Initial E</string>
             </property>
            </widget>
           </item>
           <item row="7" column="1">
-           <widget class="CustomSpinBox" name="scanPowerThresholdSpinBox">
+           <widget class="QDoubleSpinBox" name="kalmanInitTSpinBox">
+            <property name="decimals">
+             <number>6</number>
+            </property>
             <property name="minimum">
-             <number>0</number>
+             <double>-1.000000000000000</double>
             </property>
             <property name="maximum">
-             <number>65535</number>
+             <double>1.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.001000000000000</double>
+            </property>
+           </widget>
+          </item>
+          <item row="8" column="0">
+           <widget class="QLabel" name="kalmanInitFLabel">
+            <property name="text">
+             <string>Initial dE/dt</string>
+            </property>
+           </widget>
+          </item>
+          <item row="8" column="1">
+           <widget class="QDoubleSpinBox" name="kalmanInitFSpinBox">
+            <property name="decimals">
+             <number>6</number>
+            </property>
+            <property name="minimum">
+             <double>-1000000.000000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>1000000.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.001000000000000</double>
+            </property>
+           </widget>
+          </item>
+          <item row="9" column="0">
+           <widget class="QLabel" name="kalmanInitDLabel">
+            <property name="text">
+             <string>Initial drift</string>
+            </property>
+           </widget>
+          </item>
+          <item row="9" column="1">
+           <widget class="QDoubleSpinBox" name="kalmanInitDSpinBox">
+            <property name="decimals">
+             <number>6</number>
+            </property>
+            <property name="minimum">
+             <double>-1000000.000000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>1000000.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.001000000000000</double>
+            </property>
+           </widget>
+          </item>
+          <item row="10" column="0">
+           <widget class="QLabel" name="kalmanInitCovTLabel">
+            <property name="text">
+             <string>Initial cov E</string>
+            </property>
+           </widget>
+          </item>
+          <item row="10" column="1">
+           <widget class="QDoubleSpinBox" name="kalmanInitCovTSpinBox">
+            <property name="decimals">
+             <number>12</number>
+            </property>
+            <property name="minimum">
+             <double>0.000000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>1000000.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.000100000000000</double>
+            </property>
+           </widget>
+          </item>
+          <item row="11" column="0">
+           <widget class="QLabel" name="kalmanInitCovFLabel">
+            <property name="text">
+             <string>Initial cov dE/dt</string>
+            </property>
+           </widget>
+          </item>
+          <item row="11" column="1">
+           <widget class="QDoubleSpinBox" name="kalmanInitCovFSpinBox">
+            <property name="decimals">
+             <number>12</number>
+            </property>
+            <property name="minimum">
+             <double>0.000000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>1000000.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.000100000000000</double>
+            </property>
+           </widget>
+          </item>
+          <item row="12" column="0">
+           <widget class="QLabel" name="kalmanInitCovDLabel">
+            <property name="text">
+             <string>Initial cov drift</string>
+            </property>
+           </widget>
+          </item>
+          <item row="12" column="1">
+           <widget class="QDoubleSpinBox" name="kalmanInitCovDSpinBox">
+            <property name="decimals">
+             <number>12</number>
+            </property>
+            <property name="minimum">
+             <double>0.000000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>1000000.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.000100000000000</double>
             </property>
            </widget>
           </item>
@@ -1172,44 +1293,6 @@
         <property name="text">
          <string>Stop lock</string>
         </property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QGroupBox" name="groupBox_8">
-        <property name="sizePolicy">
-         <sizepolicy hsizetype="Preferred" vsizetype="Fixed">
-          <horstretch>0</horstretch>
-          <verstretch>0</verstretch>
-         </sizepolicy>
-        </property>
-        <property name="title">
-         <string>Control signal history length</string>
-        </property>
-        <layout class="QHBoxLayout" name="horizontalLayout_9">
-         <item>
-          <widget class="CustomSpinBox" name="controlSignalHistoryLengthSpinBox">
-           <property name="minimum">
-            <number>10</number>
-           </property>
-           <property name="maximum">
-            <number>100000</number>
-           </property>
-           <property name="singleStep">
-            <number>60</number>
-           </property>
-           <property name="value">
-            <number>120</number>
-           </property>
-          </widget>
-         </item>
-         <item>
-          <widget class="QLabel" name="label_4">
-           <property name="text">
-            <string>s</string>
-           </property>
-          </widget>
-         </item>
-        </layout>
        </widget>
       </item>
      </layout>

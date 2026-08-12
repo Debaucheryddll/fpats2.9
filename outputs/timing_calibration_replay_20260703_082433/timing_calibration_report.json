@@ -1,0 +1,58 @@
+{
+  "input_path": "E:\\fpats_2.9_backup\\outputs\\amplitude_ab_error_curve_20260703_082433.csv",
+  "profile": {
+    "calibration_id": "pmf_20260703_v1",
+    "source_data": "amplitude_ab_samples_20260703_082433_795714.csv",
+    "scan_speed_ps_per_s": 0.01,
+    "time_limit_fs": 110.0,
+    "time_scale_fs": 110.0,
+    "coefficients_u1_to_un": [
+      -0.9119731895820574,
+      0.017509451360817805,
+      0.055004875073965405,
+      -0.14716865515232144,
+      -0.017716978883735784,
+      0.10894402502858846,
+      0.03977211477321899
+    ],
+    "fit_r_squared": 0.9999940827215114,
+    "fit_rmse_error": 0.0012335424734294823
+  },
+  "central_zero_crossing_ps": -0.0015729623970197843,
+  "valid_error_range": {
+    "minimum": -0.855628357381524,
+    "maximum": 0.8141979998556936
+  },
+  "zero_slope": {
+    "per_fs": -0.008290665359836885,
+    "per_ps": -8.290665359836884,
+    "inverse_fs_per_error": -120.61758092955696
+  },
+  "smoothed_metrics": {
+    "sample_count": 433,
+    "valid_count": 432,
+    "valid_fraction": 0.9976905311778291,
+    "mean_fs": -0.03398866040115465,
+    "rmse_fs": 0.16410262191614658,
+    "median_abs_fs": 0.11604562066703217,
+    "p95_abs_fs": 0.292072498740924,
+    "max_abs_fs": 0.5179190750791207
+  },
+  "raw_metrics": {
+    "sample_count": 433,
+    "valid_count": 431,
+    "valid_fraction": 0.9953810623556582,
+    "mean_fs": -0.04523066364056207,
+    "rmse_fs": 0.6160327320718294,
+    "median_abs_fs": 0.4476712131040017,
+    "p95_abs_fs": 1.149300979492791,
+    "max_abs_fs": 1.687619395977734
+  },
+  "acceptance_thresholds": {
+    "minimum_valid_fraction": 0.98,
+    "maximum_rmse_fs": 0.2,
+    "maximum_p95_abs_fs": 0.3,
+    "maximum_abs_fs": 0.6
+  },
+  "acceptance_passed": true
+}

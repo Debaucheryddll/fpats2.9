@@ -4,6 +4,8 @@ import logging
 
 import numpy as np
 
+from linien_server.tracking.logging_utils import RepeatedEventLogger
+
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
@@ -75,26 +77,90 @@ class KalmanFilterTimeFrequency:
             raise ValueError("initial_covariance_diag 必须包含三个非负数")
         self.P = np.diag(initial_covariance_diag)
 
-        logger.info(f"三维卡尔曼滤波器(动态R)初始化完成: dt={self.dt} s, PowerThreshold={self.power_threshold}")
+        self.measurement_mode: str | None = None
+        self.last_residual: float | None = None
+        self.last_measurement_variance: float | None = None
+        self.last_innovation_variance: float | None = None
+        self._event_logger = RepeatedEventLogger(logger)
+
+        logger.info(
+            "三维卡尔曼滤波器(动态R)初始化完成: dt=%s s, "
+            "PowerThreshold=%s",
+            self.dt,
+            self.power_threshold,
+        )
+
+    def select_measurement_mode(self, power_level: float) -> str:
+        """Return the GUI/logging measurement mode for the current amplitude."""
+
+        if power_level < self.power_threshold:
+            return "fade"
+        return "normal"
+
+    def set_measurement_mode_for_power(self, power_level: float) -> str:
+        """Update the displayed mode without forcing a measurement update."""
+
+        measurement_mode = self.select_measurement_mode(power_level)
+        if measurement_mode != self.measurement_mode:
+            logger.info(
+                "Kalman娴嬮噺妯″紡鍒囨崲: %s -> %s "
+                "(amplitude=%s, threshold=%s)",
+                self.measurement_mode or "uninitialized",
+                measurement_mode,
+                power_level,
+                self.power_threshold,
+            )
+            self.measurement_mode = measurement_mode
+        return measurement_mode
 
     def predict(self) -> np.ndarray:
         """
         卡尔曼滤波器预测步骤 (三维)。
         """
-        debug_enabled = logger.isEnabledFor(logging.DEBUG)
-        if debug_enabled:
-            previous_state = self.x.copy()
-            previous_covariance = self.P.copy()
         self.P = self.F @ self.P @ self.F.T + self.Q
         self.x = self.F @ self.x
-        if debug_enabled:
-            logger.debug(
-                "KF predict: x_prev=%s P_prev=%s x_pred=%s P_pred=%s",
-                previous_state.flatten(),
-                previous_covariance,
-                self.x.flatten(),
-                self.P,
-            )
+        return self.x
+
+    def predict_fade_hold(
+        self,
+        velocity_decay: float = 0.95,
+        drift_decay: float = 0.80,
+        hold_process_noise_std_t: float = 0.003,
+        max_velocity: float = 0.5,
+    ) -> np.ndarray:
+        """Damped prediction used when the optical amplitude is too low.
+
+        In hard fade the current normalized error is not trustworthy enough for
+        an update. A full third-order free prediction can therefore let the
+        slope/drift states drive ``x[0]`` far outside the physical error range.
+        This hold prediction keeps the last credible timing estimate, damps the
+        velocity/drift states, and inflates only the timing uncertainty slowly.
+        """
+
+        velocity_decay = float(np.clip(velocity_decay, 0.0, 1.0))
+        drift_decay = float(np.clip(drift_decay, 0.0, 1.0))
+        hold_process_noise_std_t = max(0.0, float(hold_process_noise_std_t))
+        max_velocity = max(0.0, float(max_velocity))
+
+        velocity = float(np.clip(self.x[1, 0], -max_velocity, max_velocity))
+        allow_position_extrapolation = max_velocity > 0.0
+
+        if allow_position_extrapolation:
+            self.x[0, 0] = self.x[0, 0] + velocity * self.dt
+        self.x[1, 0] = self.x[1, 0] * velocity_decay
+        self.x[2, 0] = self.x[2, 0] * drift_decay
+
+        transition = np.array(
+            [
+                [1.0, self.dt if allow_position_extrapolation else 0.0, 0.0],
+                [0.0, velocity_decay, 0.0],
+                [0.0, 0.0, drift_decay],
+            ]
+        )
+        q_hold = hold_process_noise_std_t ** 2 * self.dt
+        self.P = transition @ self.P @ transition.T + np.diag([q_hold, 0.0, 0.0])
+        self.P = (self.P + self.P.T) / 2.0
+
         return self.x
 
     def update(self, z: float, power_level: float) -> np.ndarray:
@@ -103,26 +169,25 @@ class KalmanFilterTimeFrequency:
         使用动态 R 来处理信号衰落，而不是跳过更新。
         """
 
-        debug_enabled = logger.isEnabledFor(logging.DEBUG)
         # --- (关键修改) 动态 R 逻辑 ---
         if power_level < self.power_threshold:
             # 功率低：使用极大的测量噪声 R_fade
             current_R = self.R_fade
-            if debug_enabled:
-                logger.debug(
-                    "功率 %s < %s, 使用 R_fade。",
-                    power_level,
-                    self.power_threshold,
-                )
+            measurement_mode = "fade"
         else:
             # 功率高：使用基础测量噪声 R_base
             current_R = self.R_base
-            if debug_enabled:
-                logger.debug(
-                    "功率 %s >= %s, 使用 R_base。",
-                    power_level,
-                    self.power_threshold,
-                )
+            measurement_mode = "normal"
+        if measurement_mode != self.measurement_mode:
+            logger.info(
+                "Kalman测量模式切换: %s -> %s "
+                "(amplitude=%s, threshold=%s)",
+                self.measurement_mode or "uninitialized",
+                measurement_mode,
+                power_level,
+                self.power_threshold,
+            )
+            self.measurement_mode = measurement_mode
         # ---------------------------
 
         # --- 标准三维更新 ---
@@ -131,25 +196,37 @@ class KalmanFilterTimeFrequency:
         try:
             # K = P_k^- * H^T * S^{-1} (K 是 3x1)
             K = self.P @ self.H.T @ np.linalg.inv(S)
+            self._event_logger.recover(
+                "singular_innovation_covariance",
+                "测量残差协方差 S 已恢复正常。",
+            )
         except np.linalg.LinAlgError:
-            logger.warning("测量残差协方差 S 接近奇异，使用伪逆计算卡尔曼增益。")
+            self._event_logger.report(
+                "singular_innovation_covariance",
+                "测量残差协方差 S 接近奇异，使用伪逆计算卡尔曼增益。",
+                interval_s=10.0,
+            )
             try:
                 K = self.P @ self.H.T @ np.linalg.pinv(S)
             except np.linalg.LinAlgError:
-                logger.error("计算卡尔曼增益时发生线性代数错误，跳过更新。")
+                self._event_logger.report(
+                    "kalman_gain_failure",
+                    "计算卡尔曼增益时发生线性代数错误，跳过更新。",
+                    level=logging.ERROR,
+                    interval_s=30.0,
+                    exc_info=True,
+                )
                 return self.x
+        self._event_logger.recover(
+            "kalman_gain_failure",
+            "卡尔曼增益计算已恢复正常。",
+        )
 
         # y = z - H * x_k^- (y 是 1x1 标量)
         y = z - self.H @ self.x
-        if debug_enabled:
-            logger.debug(
-                "KF update: z=%s power=%s residual=%s S=%s K=%s",
-                z,
-                power_level,
-                y,
-                S,
-                K,
-            )
+        self.last_residual = float(y[0, 0])
+        self.last_measurement_variance = float(current_R[0, 0])
+        self.last_innovation_variance = float(S[0, 0])
 
         # x_k^+ = x_k^- + K * y
         # 当 R 很大 -> S 很大 -> K 很小 -> x 几乎不变 (等于预测值)
@@ -161,13 +238,6 @@ class KalmanFilterTimeFrequency:
         # 当 R 很大 -> K 很小 -> I_KH 接近 I -> P ≈ P_k^-
         # (这不完全对，P 应该 = P_k^-。Joseph Form 在这里是正确的。)
         self.P = (I_KH @ self.P @ I_KH.T) + (K @ current_R @ K.T)
-        if debug_enabled:
-            logger.debug(
-                "KF update result: x_post=%s P_post=%s R_used=%s",
-                self.x.flatten(),
-                self.P,
-                current_R,
-            )
         return self.x
 
     def get_state(self) -> np.ndarray:

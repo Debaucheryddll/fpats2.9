@@ -36,6 +36,8 @@ class GeneralPanel(QtWidgets.QWidget):
     dualChannelCheckBox: QtWidgets.QCheckBox
     dualChannelMixingGroupBox: QtWidgets.QGroupBox
     channelMixingSlider: QtWidgets.QSlider
+    amplitudeGainASpinBox: QtWidgets.QDoubleSpinBox
+    amplitudeGainBSpinBox: QtWidgets.QDoubleSpinBox
     output_ports_group: QtWidgets.QGroupBox
     controlChannelComboBox: QtWidgets.QComboBox
     sweepChannelComboBox: QtWidgets.QComboBox
@@ -56,6 +58,14 @@ class GeneralPanel(QtWidgets.QWidget):
         self.app.connection_established.connect(self.on_connection_established)
 
         self.channelMixingSlider.valueChanged.connect(self.on_channel_mixing_changed)
+        self.amplitudeGainASpinBox.setKeyboardTracking(False)
+        self.amplitudeGainBSpinBox.setKeyboardTracking(False)
+        self.amplitudeGainASpinBox.valueChanged.connect(
+            self.on_amplitude_gain_a_changed
+        )
+        self.amplitudeGainBSpinBox.valueChanged.connect(
+            self.on_amplitude_gain_b_changed
+        )
         self.pidOnlyModeCheckBox.stateChanged.connect(self.on_pid_only_mode_changed)
         self.dualChannelCheckBox.stateChanged.connect(self.on_dual_channel_changed)
         self.modulationChannelComboBox.currentIndexChanged.connect(
@@ -113,6 +123,14 @@ class GeneralPanel(QtWidgets.QWidget):
             self.channelMixingSlider,
             lambda value: value + 128,
         )
+        param2ui(
+            self.parameters.amplitude_gain_a,
+            self.amplitudeGainASpinBox,
+        )
+        param2ui(
+            self.parameters.amplitude_gain_b,
+            self.amplitudeGainBSpinBox,
+        )
         # this is required to update the descriptive labels in the beginning
         self.on_channel_mixing_changed()
 
@@ -164,6 +182,14 @@ class GeneralPanel(QtWidgets.QWidget):
         a_value, b_value = convert_channel_mixing_value(value)
         self.chain_a_factor.setText(f"{a_value}")
         self.chain_b_factor.setText(f"{b_value}")
+
+    def on_amplitude_gain_a_changed(self, value):
+        self.parameters.amplitude_gain_a.value = float(value)
+        self.control.write_registers()
+
+    def on_amplitude_gain_b_changed(self, value):
+        self.parameters.amplitude_gain_b.value = float(value)
+        self.control.write_registers()
 
     def on_pid_only_mode_changed(self):
         self.parameters.pid_only_mode.value = int(

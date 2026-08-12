@@ -15,7 +15,10 @@
 # You should have received a copy of the GNU General Public License
 # along with Linien.  If not, see <http://www.gnu.org/licenses/>.
 
-from linien_common.common import OutputChannel
+from linien_common.common import (
+    OutputChannel,
+    SINE_SOURCE_DEFAULT_AMPLITUDE_RAW,
+)
 from migen import (
     Array,
     Cat,
@@ -161,13 +164,12 @@ class LinienModule(Module, AutoCSR):
         self.submodules.scopegen = ScopeGen(signal_width)
         self.submodules.sine_source = SineSource(
             width=width,
-            amplitude_scale=0.5,
+            amplitude_reset=SINE_SOURCE_DEFAULT_AMPLITUDE_RAW,
             lut_bits=12,
-            use_am_modulation=False
         )
         self.submodules.sine_source_a = SineSource(
             width=width,
-            amplitude_scale=0.5,
+            amplitude_reset=SINE_SOURCE_DEFAULT_AMPLITUDE_RAW,
             lut_bits=12,
         )
         self.state_names, self.signal_names = cross_connect(
@@ -238,9 +240,11 @@ class LinienModule(Module, AutoCSR):
             # 2. 连接 Kalman 的不确定性 (Q15.10)
             self.scan_tracker.kalman_est_uncertainty.eq(self.kalman_targets.t_target_cmd.storage),
 
-            # 3. 连接 PL 的实时功率
+            # 3. 连接 PL 的实时信号幅值，供扫描跟踪器作强度门限判断
             # 位宽适配： err_calc -> scan_tracker input
-            self.scan_tracker.power_level.eq(self.err_calc.csr_power_signal_out.status),
+            self.scan_tracker.power_level.eq(
+                self.err_calc.csr_amplitude_signal_out.status
+            ),
 
             # 4. 连接功率阈值 (来自 PS)
             self.scan_tracker.power_threshold_acquire.eq(self.kalman_targets.power_threshold_target_cmd.storage),

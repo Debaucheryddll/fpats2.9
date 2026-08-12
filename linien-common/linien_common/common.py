@@ -19,8 +19,7 @@
 """This file contains stuff that is required by the server as well as the client."""
 
 from enum import IntEnum
-from time import time
-from typing import Dict, Iterable, List, Tuple, Union
+from typing import Dict, Iterable, Tuple
 
 import numpy as np
 
@@ -32,8 +31,25 @@ import numpy as np
 Hz = (1 << 32) / 125_000_000
 MHz = (1 << 32) / 125
 Vpp = ((1 << 14) - 1) / 4
+# Scope-calibrated DAC sine-source conversion, rounded to an operationally
+# convenient value. Both DAC A and DAC B use this value so GUI settings, server
+# defaults, and FPGA reset values share one scale.
+SINE_SOURCE_COUNTS_PER_VPP = 3110.0
+SINE_SOURCE_DEFAULT_AMPLITUDE_RAW = int(round(SINE_SOURCE_COUNTS_PER_VPP))
 # conversion of bits to V
 ANALOG_OUT_V = 1.8 / ((2**15) - 1)
+
+
+def sine_source_vpp_to_raw(volts_vpp: float) -> float:
+    """Convert requested sine-source Vpp to calibrated FPGA amplitude counts."""
+
+    return volts_vpp * SINE_SOURCE_COUNTS_PER_VPP
+
+
+def sine_source_raw_to_vpp(raw_value: float) -> float:
+    """Convert calibrated FPGA sine-source amplitude counts to Vpp."""
+
+    return raw_value / SINE_SOURCE_COUNTS_PER_VPP
 
 
 DECIMATION = 8
@@ -57,80 +73,6 @@ class OutputChannel(IntEnum):
 class PSDAlgorithm(IntEnum):
     WELCH = 0
     LPSD = 1
-
-
-def downsample_history(
-    times: list, values: list, max_time_diff: float, max_N: int = N_POINTS
-) -> None:
-    """
-    The history should not grow too much. When recording for long intervals, we want to
-    throw away some datapoints that were recorded with a sampling rate that is too high.
-    This function takes care of this.
-    """
-    last_time = None
-
-    to_remove = []
-
-    for idx in range(len(times)):
-        current_time = times[idx]
-        remove = False
-
-        if last_time is not None:
-            if np.abs(last_time - current_time) < max_time_diff / max_N:
-                remove = True
-
-        if remove:
-            to_remove.append(idx)
-        else:
-            last_time = current_time
-
-    for idx in reversed(to_remove):
-        times.pop(idx)
-        values.pop(idx)
-
-
-def truncate(times, values, max_time_diff):
-    while len(values) > 0:
-        if time() - times[0] > max_time_diff:
-            times.pop(0)
-            values.pop(0)
-            continue
-        break
-
-
-def update_signal_history(
-    control_history: Dict[str, List[float]],
-    monitor_history: Dict[str, List[float]],
-    to_plot,
-
-    max_time_diff: float,
-) -> Union[
-    Tuple[Dict[str, List[float]], Dict[str, List[float]]], Dict[str, List[float]]
-]:
-    if not to_plot:
-        return control_history
-
-        if "control_signal" not in to_plot:
-            return control_history, monitor_history
-        control_history["values"].append(np.mean(to_plot["control_signal"]))
-        control_history["times"].append(time())
-
-        if "monitor_signal" in to_plot:
-            monitor_history["values"].append(np.mean(to_plot["monitor_signal"]))
-            monitor_history["times"].append(time())
-
-    # truncate
-    truncate(control_history["times"], control_history["values"], max_time_diff)
-    truncate(monitor_history["times"], monitor_history["values"], max_time_diff)
-
-    # downsample
-    downsample_history(
-        control_history["times"], control_history["values"], max_time_diff
-    )
-    downsample_history(
-        monitor_history["times"], monitor_history["values"], max_time_diff
-    )
-    return control_history, monitor_history
 
 
 def convert_channel_mixing_value(value: int) -> Tuple[int, int]:

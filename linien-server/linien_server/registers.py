@@ -25,10 +25,18 @@ from linien_server.parameters import Parameters
 
 from linien_server import csrmap
 from linien_server.iir_coeffs import make_filter
+from linien_server.tracking.fixed_point_utils import FixedPointConverter
 
 # Keep automatic filters from opening too wide at high modulation frequencies.
 # This reduces wideband noise spikes when no signal is present.
 AUTO_FILTER_MAX_FREQUENCY_HZ = 500_000
+AMPLITUDE_GAIN_FRACTIONAL_BITS = 12
+
+
+def amplitude_gain_to_raw(gain: float) -> int:
+    """Encode a non-negative amplitude gain as an unsigned Q4.12 word."""
+
+    return int(round(float(gain) * (1 << AMPLITUDE_GAIN_FRACTIONAL_BITS)))
 
 
 class Registers:
@@ -128,6 +136,12 @@ class Registers:
             # logic_dual_channel=int(self.parameters.dual_channel.value),
             logic_pid_only_mode=int(self.parameters.pid_only_mode.value),
             logic_pid_enable=int(self.parameters.pid_enabled.value),
+            err_calc_amplitude_gain_a=amplitude_gain_to_raw(
+                self.parameters.amplitude_gain_a.value
+            ),
+            err_calc_amplitude_gain_b=amplitude_gain_to_raw(
+                self.parameters.amplitude_gain_b.value
+            ),
             logic_chain_a_factor=factor_a,
             logic_chain_b_factor=factor_b,
             logic_chain_a_offset=twos_complement(
@@ -153,14 +167,18 @@ class Registers:
             sine_source_a_phase_inc=int(self.parameters.sine_source_a_frequency.value),
             sine_source_a_amplitude=int(self.parameters.sine_source_a_amplitude.value),
             sine_source_a_am_phase_inc=int(
-                self.parameters.sine_source_am_frequency.value
+                self.parameters.sine_source_a_am_frequency.value
             ),
             sine_source_a_am_amplitude=int(
                 self.parameters.sine_source_a_am_amplitude.value
             ),
             sine_source_a_pid_amplitude=0,
-            kalman_targets_power_threshold_target_cmd=int(
-                self.parameters.scan_power_threshold.value
+            kalman_targets_power_threshold_target_cmd=(
+                FixedPointConverter.amplitude_to_cordic_magnitude(
+                    self.parameters.tpfc_kalman_power_threshold.value,
+                    csrmap.csr["kalman_targets_power_threshold_target_cmd"][2],
+                    10,
+                )
             ),
 
             # channel A
@@ -215,7 +233,7 @@ class Registers:
                         "err_calc_out_e"
                     ),
                     "scopegen_adc_a_q_sel": csrmap.signals.index(
-                        "err_calc_power_signal_out"
+                        "err_calc_amplitude_signal_out"
                     ),
                     "scopegen_adc_b_sel": csrmap.signals.index("logic_control_signal"),
                     "scopegen_adc_b_q_sel": csrmap.signals.index("zero"),
@@ -425,23 +443,24 @@ class Registers:
         """
         return self.read_csr("err_calc_out_e")
 
-    def read_power_signal(self) -> int:
-        """Return the latest power sample from ``err_calc.power_signal_out`` CSR.
+    def read_amplitude_signal(self) -> int:
+        """Return the latest summed amplitude sample from the error calculator.
+
         The CSR is defined by ``ErrorSignalCalculator`` in
         ``gateware/logic/errorsignalcalculator_1.py`` and exposed in the map as
-        ``err_calc_power_signal_out``.
+        ``err_calc_amplitude_signal_out``.
         """
-        return self.read_csr("err_calc_power_signal_out")
+        return self.read_csr("err_calc_amplitude_signal_out")
 
-    def read_power_signal_a(self) -> int:
-        """Return the latest channel-A power sample from the error calculator."""
+    def read_amplitude_signal_a(self) -> int:
+        """Return the latest channel-A amplitude sample."""
 
-        return self.read_csr("err_calc_power_signal_a_out")
+        return self.read_csr("err_calc_amplitude_signal_a_out")
 
-    def read_power_signal_b(self) -> int:
-        """Return the latest channel-B power sample from the error calculator."""
+    def read_amplitude_signal_b(self) -> int:
+        """Return the latest channel-B amplitude sample."""
 
-        return self.read_csr("err_calc_power_signal_b_out")
+        return self.read_csr("err_calc_amplitude_signal_b_out")
 
     def read_scan_tracker_fsm_state(self) -> int:
         """Return the current scan-tracking FSM state."""

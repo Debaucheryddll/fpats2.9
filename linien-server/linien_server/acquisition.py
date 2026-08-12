@@ -32,7 +32,10 @@ from linien_common.common import DECIMATION, MAX_N_POINTS, MHz
 from linien_common.config import ACQUISITION_PORT
 from linien_server import csrmap
 from linien_server.csr import PythonCSR
-from linien_server.performance_stats import PerformanceStatsLogger
+from linien_server.performance_stats import (
+    PERFORMANCE_STATS_ENABLED,
+    PerformanceStatsLogger,
+)
 from linien_server.tracking.fixed_point_utils import FixedPointConverter
 from pyrp3.board import RedPitaya  # type: ignore
 from pyrp3.instrument import TriggerSource  # type: ignore
@@ -42,8 +45,7 @@ from rpyc.utils.server import ThreadedServer
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
-POWER_FRAC_BITS = 10
-POWER_DENOM_THRESHOLD = 4
+SIGNAL_FRAC_BITS = 10
 DEMOD_IIR_NOISE_GATE_THRESHOLD = 32
 FAST_ADC_WIDTH = 14
 FAST_IQ_WIDTH = csrmap.csr["fast_a_out_i"][2]
@@ -53,14 +55,14 @@ FAST_IQ_RECORD_OUTPUT_DIR = Path("/data/testdata")
 FAST_IQ_RECORD_SETTLE_TIME = 1.0
 FAST_IQ_RECORD_TIME = 1.0
 FAST_IQ_RECORD_INTERVAL = 0.01
-POWER_AB_RECORD_OUTPUT_DIR = Path("/data/testdata")
-POWER_AB_RECORD_RATE_HZ = 20.0
-POWER_AB_RECORD_INTERVAL_S = 1.0 / POWER_AB_RECORD_RATE_HZ
-POWER_AB_RECORD_FIELDS = [
+AMPLITUDE_AB_RECORD_OUTPUT_DIR = Path("/data/testdata")
+AMPLITUDE_AB_RECORD_RATE_HZ = 20.0
+AMPLITUDE_AB_RECORD_INTERVAL_S = 1.0 / AMPLITUDE_AB_RECORD_RATE_HZ
+AMPLITUDE_AB_RECORD_FIELDS = [
     "timestamp_utc",
     "elapsed_s",
-    "power_signal_a",
-    "power_signal_b",
+    "amplitude_signal_a",
+    "amplitude_signal_b",
 ]
 CSR_MONITOR_RATE_HZ = 300.0
 CSR_MONITOR_INTERVAL_S = 1.0 / CSR_MONITOR_RATE_HZ
@@ -78,51 +80,20 @@ def _to_signed(value: int, width: int) -> int:
     return value
 
 
-def _fixed_to_float(
-    value: int, width: int, fractional_bits: int = POWER_FRAC_BITS
-) -> float:
-    return FixedPointConverter.fixed_to_float(value, width, fractional_bits)
+def _cordic_raw_to_amplitude(raw_value: int, width: int) -> float:
+    """Restore the pre-CORDIC I/Q amplitude expressed in Q15.10 units."""
+
+    return FixedPointConverter.cordic_magnitude_to_amplitude(
+        raw_value, width, SIGNAL_FRAC_BITS
+    )
+
 
 def _phase_to_degrees(value: int, width: int) -> float:
     return (value * 180.0) / (1 << (width - 1))
 
-def _clamp_unsigned(value: int, width: int) -> int:
-    mask = (1 << width) - 1
-    return max(0, min(value, mask))
 
 def _clamp_signed(value: int, limit: int) -> int:
     return max(-limit, min(value, limit))
-
-def _split_power_by_error_raw(
-    power_raw: int, error_raw: int, fractional_bits: int = POWER_FRAC_BITS
-) -> tuple[int, int]:
-    power_width = csrmap.csr["err_calc_power_signal_out"][2]
-    power_raw = power_raw & ((1 << power_width) - 1)
-    if power_raw <= POWER_DENOM_THRESHOLD:
-        return 0, 0
-    error_limit = 1 << fractional_bits
-    error_raw = max(-error_limit, min(error_raw, error_limit))
-    scaled_error_power = (power_raw * error_raw) >> fractional_bits
-    power_a_raw = _clamp_unsigned((power_raw + scaled_error_power) // 2, power_width)
-    power_b_raw = _clamp_unsigned((power_raw - scaled_error_power) // 2, power_width)
-    return power_a_raw, power_b_raw
-
-
-def _split_power_by_error(
-    power_raw: int, error_raw: int, fractional_bits: int = POWER_FRAC_BITS
-) -> tuple[float, float]:
-    power_width = csrmap.csr["err_calc_power_signal_out"][2]
-    power_a_raw, power_b_raw = _split_power_by_error_raw(
-        power_raw, error_raw, fractional_bits
-    )
-    return (
-        FixedPointConverter.fixed_to_unsigned_float(
-            power_a_raw, power_width, fractional_bits
-        ),
-        FixedPointConverter.fixed_to_unsigned_float(
-            power_b_raw, power_width, fractional_bits
-        ),
-    )
 
 
 def _has_csr(name: str) -> bool:
@@ -139,7 +110,6 @@ def _get_signed_from_raw(name: str, raw_values: dict[str, int]) -> int | None:
     if name not in raw_values or not _has_csr(name):
         return None
     return _to_signed(int(raw_values[name]), csrmap.csr[name][2])
-
 
 
 class AcquisitionService(Service):
@@ -169,7 +139,9 @@ class AcquisitionService(Service):
         # Power samples are not cached by default. GUI power display uses the
         # real-time ``data`` dictionary returned by read_data().
         # self.power_samples: list[tuple[str, float, float, float]] = []
-        self.performance_stats = PerformanceStatsLogger("acquisition")
+        self.performance_stats = PerformanceStatsLogger(
+            "acquisition", enabled=PERFORMANCE_STATS_ENABLED
+        )
         self.fast_a_iq_record_generation = 0
         self.fast_a_iq_record_lock = Lock()
 
@@ -310,9 +282,11 @@ class AcquisitionService(Service):
             self.latest_state = None
             self.latest_state_uuid = None
 
-    def _make_power_ab_record_path(self) -> Path:
-        filename = f"power_ab_samples_{datetime.utcnow():%Y%m%d_%H%M%S_%f}.csv"
-        return POWER_AB_RECORD_OUTPUT_DIR / filename
+    def _make_amplitude_ab_record_path(self) -> Path:
+        filename = (
+            f"amplitude_ab_samples_{datetime.utcnow():%Y%m%d_%H%M%S_%f}.csv"
+        )
+        return AMPLITUDE_AB_RECORD_OUTPUT_DIR / filename
 
     def _power_ab_recording_running(self) -> bool:
         thread = self.power_ab_record_thread
@@ -321,24 +295,28 @@ class AcquisitionService(Service):
         is_alive = getattr(thread, "is_alive", None)
         return True if is_alive is None else bool(is_alive())
 
-    def exposed_get_power_ab_recording_status(self) -> dict[str, str | bool | float | None]:
+    def exposed_get_amplitude_ab_recording_status(
+        self,
+    ) -> dict[str, str | bool | float | None]:
         return {
             "running": self._power_ab_recording_running(),
             "path": str(self.power_ab_record_path)
             if self.power_ab_record_path is not None
             else None,
-            "rate_hz": POWER_AB_RECORD_RATE_HZ,
+            "rate_hz": AMPLITUDE_AB_RECORD_RATE_HZ,
         }
 
-    def exposed_start_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+    def exposed_start_amplitude_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
         if self._power_ab_recording_running():
-            return self.exposed_get_power_ab_recording_status()
+            return self.exposed_get_amplitude_ab_recording_status()
 
         self.power_ab_record_start_monotonic = None
-        self.power_ab_record_path = self._make_power_ab_record_path()
+        self.power_ab_record_path = self._make_amplitude_ab_record_path()
         self.power_ab_record_stop_event = Event()
         self.power_ab_record_thread = Thread(
-            target=self._power_ab_record_loop,
+            target=self._amplitude_ab_record_loop,
             args=(
                 self.power_ab_record_stop_event,
                 self.power_ab_record_path,
@@ -346,39 +324,58 @@ class AcquisitionService(Service):
             daemon=True,
         )
         self.power_ab_record_thread.start()
-        return self.exposed_get_power_ab_recording_status()
+        return self.exposed_get_amplitude_ab_recording_status()
 
-    def exposed_stop_power_ab_recording(self) -> dict[str, str | bool | float | None]:
+    def exposed_stop_amplitude_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
         thread = self.power_ab_record_thread
         if thread is not None:
             self.power_ab_record_stop_event.set()
             thread.join()
             self.power_ab_record_thread = None
-        return self.exposed_get_power_ab_recording_status()
+        return self.exposed_get_amplitude_ab_recording_status()
 
-    def _snapshot_latest_power_ab(self) -> tuple[float, float] | None:
+    # Backward-compatible RPC aliases. The GUI and standalone 20 Hz script will
+    # migrate to the amplitude names in their respective follow-up changes.
+    def exposed_get_power_ab_recording_status(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.exposed_get_amplitude_ab_recording_status()
+
+    def exposed_start_power_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.exposed_start_amplitude_ab_recording()
+
+    def exposed_stop_power_ab_recording(
+        self,
+    ) -> dict[str, str | bool | float | None]:
+        return self.exposed_stop_amplitude_ab_recording()
+
+    def _snapshot_latest_amplitude_ab(self) -> tuple[float, float] | None:
         with self.latest_state_lock:
             if self.latest_state is None:
                 return None
-            power_signal_a = self.latest_state.get("power_signal_a")
-            power_signal_b = self.latest_state.get("power_signal_b")
-        if power_signal_a is None or power_signal_b is None:
+            amplitude_signal_a = self.latest_state.get("amplitude_signal_a")
+            amplitude_signal_b = self.latest_state.get("amplitude_signal_b")
+        if amplitude_signal_a is None or amplitude_signal_b is None:
             return None
         try:
-            return float(power_signal_a), float(power_signal_b)
+            return float(amplitude_signal_a), float(amplitude_signal_b)
         except (TypeError, ValueError):
             return None
 
-    def _write_power_ab_record_sample(
+    def _write_amplitude_ab_record_sample(
         self,
         writer: csv.DictWriter,
         sample_monotonic: float,
         timestamp_utc: str | None = None,
     ) -> bool:
-        snapshot = self._snapshot_latest_power_ab()
+        snapshot = self._snapshot_latest_amplitude_ab()
         if snapshot is None:
             return False
-        power_signal_a, power_signal_b = snapshot
+        amplitude_signal_a, amplitude_signal_b = snapshot
         if self.power_ab_record_start_monotonic is None:
             self.power_ab_record_start_monotonic = sample_monotonic
         elapsed_s = max(0.0, sample_monotonic - self.power_ab_record_start_monotonic)
@@ -387,13 +384,13 @@ class AcquisitionService(Service):
                 "timestamp_utc": timestamp_utc
                 or datetime.utcnow().isoformat(timespec="microseconds"),
                 "elapsed_s": f"{elapsed_s:.9f}",
-                "power_signal_a": f"{power_signal_a:.9f}",
-                "power_signal_b": f"{power_signal_b:.9f}",
+                "amplitude_signal_a": f"{amplitude_signal_a:.9f}",
+                "amplitude_signal_b": f"{amplitude_signal_b:.9f}",
             }
         )
         return True
 
-    def _power_ab_record_loop(
+    def _amplitude_ab_record_loop(
         self,
         stop_event: Event,
         output_path: Path,
@@ -401,124 +398,83 @@ class AcquisitionService(Service):
         try:
             output_path.parent.mkdir(parents=True, exist_ok=True)
             with output_path.open("w", newline="") as csv_file:
-                writer = csv.DictWriter(csv_file, fieldnames=POWER_AB_RECORD_FIELDS)
+                writer = csv.DictWriter(
+                    csv_file, fieldnames=AMPLITUDE_AB_RECORD_FIELDS
+                )
                 writer.writeheader()
                 while not stop_event.is_set():
-                    if self._write_power_ab_record_sample(writer, monotonic()):
+                    if self._write_amplitude_ab_record_sample(writer, monotonic()):
                         csv_file.flush()
-                    stop_event.wait(POWER_AB_RECORD_INTERVAL_S)
-                if self._write_power_ab_record_sample(writer, monotonic()):
+                    stop_event.wait(AMPLITUDE_AB_RECORD_INTERVAL_S)
+                if self._write_amplitude_ab_record_sample(writer, monotonic()):
                     csv_file.flush()
         except OSError:
-            logger.exception("Failed to record power A/B samples to %s", output_path)
+            logger.exception(
+                "Failed to record amplitude A/B samples to %s", output_path
+            )
 
-    def _read_slow_data(self, power_a_raw: int, power_b_raw: int) -> dict[str, int | float | None]:
-        slow_keys = [
-            "scan_tracker_fsm_state",
-            "scan_tracker_power_level",
-            "scan_tracker_power_threshold_acquire",
-            "kalman_targets_power_threshold_target_cmd",
-            "logic_pid_setpoint",
-            "logic_pid_kp",
-            "logic_pid_ki",
-            "logic_pid_kd",
-        ]
+    def _read_slow_data(self) -> dict[str, int | float | None]:
+        slow_keys = ["logic_pid_setpoint"]
         slow_raw = self._csr_get_many(slow_keys)
 
-        scan_tracker_state = int(slow_raw["scan_tracker_fsm_state"])
-        scan_tracker_power_level = FixedPointConverter.fixed_to_unsigned_float(
-            int(slow_raw["scan_tracker_power_level"]),
-            csrmap.csr["scan_tracker_power_level"][2],
-            POWER_FRAC_BITS,
-        )
-        scan_tracker_power_threshold = FixedPointConverter.fixed_to_unsigned_float(
-            int(slow_raw["scan_tracker_power_threshold_acquire"]),
-            csrmap.csr["scan_tracker_power_threshold_acquire"][2],
-            POWER_FRAC_BITS,
-        )
-        kalman_power_threshold = int(
-            slow_raw["kalman_targets_power_threshold_target_cmd"]
-        )
         pid_setpoint = _get_signed_from_raw("logic_pid_setpoint", slow_raw)
-        pid_kp = _get_signed_from_raw("logic_pid_kp", slow_raw)
-        pid_ki = _get_signed_from_raw("logic_pid_ki", slow_raw)
-        pid_kd = _get_signed_from_raw("logic_pid_kd", slow_raw)
-        return {
-            "scan_tracker_state": scan_tracker_state,
-            "scan_tracker_power_level": scan_tracker_power_level,
-            "scan_tracker_power_threshold_acquire": scan_tracker_power_threshold,
-            "kalman_power_threshold": kalman_power_threshold,
-            "pid_setpoint": pid_setpoint,
-            "pid_kp": pid_kp,
-            "pid_ki": pid_ki,
-            "pid_kd": pid_kd,
-        }
+        return {"pid_setpoint": pid_setpoint}
 
     def read_data(self) -> dict[str, int | float | None]:
         fast_keys = [
             "err_calc_out_e",
-            "err_calc_power_signal_out",
-            "err_calc_power_signal_a_out",
-            "err_calc_power_signal_b_out",
-            # "logic_control_signal",
-            # "scan_tracker_time_command_out",
-            # "kalman_targets_x_target_cmd",
-            # "kalman_targets_f_target_cmd",
-            # "kalman_targets_t_target_cmd",
+            "err_calc_amplitude_signal_out",
+            "err_calc_amplitude_signal_a_out",
+            "err_calc_amplitude_signal_b_out",
+            "scan_tracker_fsm_state",
+            "scan_tracker_power_level",
+            "kalman_targets_power_threshold_target_cmd",
         ]
         raw_values = self._csr_get_many(fast_keys)
 
         error_signal = _get_signed_from_raw("err_calc_out_e", raw_values)
         if error_signal is None:
             raise KeyError("err_calc_out_e")
-        error_signal = _clamp_signed(error_signal, 1 << POWER_FRAC_BITS)
-        power_signal_raw = int(raw_values["err_calc_power_signal_out"])
-        power_signal = FixedPointConverter.fixed_to_unsigned_float(
-            power_signal_raw, csrmap.csr["err_calc_power_signal_out"][2], POWER_FRAC_BITS
+        error_signal = _clamp_signed(error_signal, 1 << SIGNAL_FRAC_BITS)
+        amplitude_signal_raw = int(raw_values["err_calc_amplitude_signal_out"])
+        amplitude_signal = _cordic_raw_to_amplitude(
+            amplitude_signal_raw,
+            csrmap.csr["err_calc_amplitude_signal_out"][2],
         )
-        power_a_raw = int(raw_values["err_calc_power_signal_a_out"])
-        power_b_raw = int(raw_values["err_calc_power_signal_b_out"])
-        power_signal_a = FixedPointConverter.fixed_to_unsigned_float(
-            power_a_raw,
-            csrmap.csr["err_calc_power_signal_a_out"][2],
-            POWER_FRAC_BITS,
+        amplitude_a_raw = int(raw_values["err_calc_amplitude_signal_a_out"])
+        amplitude_b_raw = int(raw_values["err_calc_amplitude_signal_b_out"])
+        amplitude_signal_a = _cordic_raw_to_amplitude(
+            amplitude_a_raw,
+            csrmap.csr["err_calc_amplitude_signal_a_out"][2],
         )
-        power_signal_b = FixedPointConverter.fixed_to_unsigned_float(
-            power_b_raw,
-            csrmap.csr["err_calc_power_signal_b_out"][2],
-            POWER_FRAC_BITS,
+        amplitude_signal_b = _cordic_raw_to_amplitude(
+            amplitude_b_raw,
+            csrmap.csr["err_calc_amplitude_signal_b_out"][2],
         )
-        # control_signal = _get_signed_from_raw("logic_control_signal", raw_values)
-        # if control_signal is None:
-        #     raise KeyError("logic_control_signal")
-        # scan_tracker_time = _get_signed_csr(self.csr, "scan_tracker_time_command_out")
-        # scan_tracker_time = _get_signed_from_raw(
-        #     "scan_tracker_time_command_out", raw_values
-        # )
-        # kalman_x = _get_signed_from_raw("kalman_targets_x_target_cmd", raw_values)
-        # kalman_f = _get_signed_from_raw("kalman_targets_f_target_cmd", raw_values)
-        # kalman_t = _get_signed_from_raw("kalman_targets_t_target_cmd", raw_values)
+        scan_tracker_state = int(raw_values["scan_tracker_fsm_state"])
+        scan_tracker_power_level = _cordic_raw_to_amplitude(
+            int(raw_values["scan_tracker_power_level"]),
+            csrmap.csr["scan_tracker_power_level"][2],
+        )
+        amplitude_sum_threshold = _cordic_raw_to_amplitude(
+            int(raw_values["kalman_targets_power_threshold_target_cmd"]),
+            csrmap.csr["kalman_targets_power_threshold_target_cmd"][2],
+        )
         if self.slow_data_dirty or not self.slow_data_cache:
-            self.slow_data_cache = self._read_slow_data(power_a_raw, power_b_raw)
+            self.slow_data_cache = self._read_slow_data()
             self.slow_data_dirty = False
         data = {
             "error_signal": error_signal,
-            "power_signal": power_signal,
-            "power_signal_a": power_signal_a,
-            "power_signal_b": power_signal_b,
-            # "control_signal": control_signal,
-            # "scan_tracker_time_command_out": scan_tracker_time,
-            # "kalman_x_target": kalman_x,
-            # "kalman_f_target": kalman_f,
-            # "kalman_t_target": kalman_t,
+            "amplitude_signal": amplitude_signal,
+            "amplitude_signal_a": amplitude_signal_a,
+            "amplitude_signal_b": amplitude_signal_b,
+            "amplitude_sum_threshold": amplitude_sum_threshold,
+            "scan_tracker_state": scan_tracker_state,
+            "scan_tracker_power_level": scan_tracker_power_level,
         }
         data.update(self.slow_data_cache)
-        # Runtime power-history caching is disabled to avoid unnecessary memory
+        # Runtime signal-history caching is disabled to avoid unnecessary memory
         # growth and per-sample append overhead.
-        # timestamp = datetime.utcnow().isoformat()
-        # self.power_samples.append(
-        #     (timestamp, power_signal, power_signal_a, power_signal_b)
-        # )
         return data
 
     def read_data_raw(
@@ -648,8 +604,8 @@ class AcquisitionService(Service):
                     return
 
                 sample_keys = ["fast_a_out_i", "fast_a_out_q"]
-                if _has_csr("err_calc_power_signal_a_out"):
-                    sample_keys.append("err_calc_power_signal_a_out")
+                if _has_csr("err_calc_amplitude_signal_a_out"):
+                    sample_keys.append("err_calc_amplitude_signal_a_out")
                 raw_values = self._csr_get_many(sample_keys)
 
                 i_value = _get_signed_from_raw("fast_a_out_i", raw_values)
@@ -660,18 +616,17 @@ class AcquisitionService(Service):
 
                 iq_power_full = i_value * i_value + q_value * q_value
                 estimated_power_raw = iq_power_full >> FAST_IQ_POWER_SHIFT
-                power_a_raw = (
-                    int(raw_values["err_calc_power_signal_a_out"])
-                    if "err_calc_power_signal_a_out" in raw_values
+                amplitude_a_raw = (
+                    int(raw_values["err_calc_amplitude_signal_a_out"])
+                    if "err_calc_amplitude_signal_a_out" in raw_values
                     else ""
                 )
-                power_a = (
-                    FixedPointConverter.fixed_to_unsigned_float(
-                        power_a_raw,
-                        csrmap.csr["err_calc_power_signal_a_out"][2],
-                        POWER_FRAC_BITS,
+                amplitude_a = (
+                    _cordic_raw_to_amplitude(
+                        amplitude_a_raw,
+                        csrmap.csr["err_calc_amplitude_signal_a_out"][2],
                     )
-                    if power_a_raw != ""
+                    if amplitude_a_raw != ""
                     else ""
                 )
 
@@ -695,9 +650,9 @@ class AcquisitionService(Service):
                         "iq_power_full": iq_power_full,
                         "estimated_power_raw_from_iq": estimated_power_raw,
                         "estimated_power_from_iq": estimated_power_raw
-                        / (1 << POWER_FRAC_BITS),
-                        "power_signal_a_raw": power_a_raw,
-                        "power_signal_a": power_a,
+                        / (1 << SIGNAL_FRAC_BITS),
+                        "amplitude_signal_a_raw": amplitude_a_raw,
+                        "amplitude_signal_a": amplitude_a,
                         "fast_a_out_i_rms_adc_counts": "",
                         "fast_a_out_q_rms_adc_counts": "",
                         "iq_magnitude_rms_adc_counts": "",
@@ -751,8 +706,8 @@ class AcquisitionService(Service):
                     "estimated_power_raw_from_iq"
                 ),
                 "estimated_power_from_iq": average("estimated_power_from_iq"),
-                "power_signal_a_raw": average("power_signal_a_raw"),
-                "power_signal_a": average("power_signal_a"),
+                "amplitude_signal_a_raw": average("amplitude_signal_a_raw"),
+                "amplitude_signal_a": average("amplitude_signal_a"),
                 "fast_a_out_i_rms_adc_counts": sqrt(mean_i_square) / scale,
                 "fast_a_out_q_rms_adc_counts": sqrt(mean_q_square) / scale,
                 "iq_magnitude_rms_adc_counts": sqrt(
@@ -785,8 +740,8 @@ class AcquisitionService(Service):
                 "iq_power_full",
                 "estimated_power_raw_from_iq",
                 "estimated_power_from_iq",
-                "power_signal_a_raw",
-                "power_signal_a",
+                "amplitude_signal_a_raw",
+                "amplitude_signal_a",
                 "fast_a_out_i_rms_adc_counts",
                 "fast_a_out_q_rms_adc_counts",
                 "iq_magnitude_rms_adc_counts",

@@ -26,9 +26,10 @@ empty and Vivado rejects the entire clock-group constraint.
 
 1. Reorder lines only inside generated `top.xdc`. This can create `clk125_p`
    first, but `clk_fpga_0` still does not exist until the next XDC is read.
-2. Execute `set_clock_groups` as a pre-synthesis Tcl command after both XDC
-   reads. This is selected because both clocks exist and the change persists
-   across regenerated build directories.
+2. Read a dedicated clock-group XDC after both clock-defining XDC files. This
+   is selected because direct Tcl before `synth_design` has no open design,
+   while XDC files are queued and applied in constraint order when the design
+   is elaborated.
 3. Enter the command manually in the Vivado Tcl console. This can diagnose the
    issue but is not reproducible and can be omitted accidentally on the next
    build.
@@ -39,10 +40,12 @@ empty and Vivado rejects the entire clock-group constraint.
 
 - keep the PS7 `read_xdc -ref ...` command as the first
   `pre_synthesis_commands` entry;
-- append `set_clock_groups -asynchronous ...` as the next pre-synthesis
-  command;
+- read `../verilog/linien_clock_groups.xdc` as the next pre-synthesis command;
 - remove the existing `add_platform_command()` call that emits
   `set_clock_groups` into `top.xdc`.
+
+`gateware/verilog/linien_clock_groups.xdc` will contain the
+`set_clock_groups -asynchronous` command.
 
 The resulting order must be:
 
@@ -50,9 +53,7 @@ The resulting order must be:
 read_xdc top.xdc
 read_xdc -ref processing_system7_v5_4_processing_system7 \
     ../verilog/system_processing_system7_0_0.xdc
-set_clock_groups -asynchronous \
-    -group [get_clocks -include_generated_clocks clk125_p] \
-    -group [get_clocks -include_generated_clocks clk_fpga_0]
+read_xdc ../verilog/linien_clock_groups.xdc
 synth_design -top top ...
 ```
 
@@ -61,7 +62,7 @@ synth_design -top top ...
 An automated test will instantiate `Platform` and verify:
 
 - the PS7 XDC read appears before the clock-group command;
-- the clock-group command is present exactly once in pre-synthesis commands;
+- the dedicated clock-group XDC read follows the PS7 XDC read;
 - `do_finalize()` no longer adds `set_clock_groups` to generated platform XDC
   commands.
 

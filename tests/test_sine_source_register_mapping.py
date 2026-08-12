@@ -32,6 +32,7 @@ sys.modules.setdefault("linien_server.iir_coeffs", fake_iir_coeffs)
 
 from linien_server.parameters import Parameters
 from linien_server.registers import Registers
+from linien_server.tracking.fixed_point_utils import FixedPointConverter
 
 
 class FakeAcquisition:
@@ -90,7 +91,7 @@ class SineSourceRegisterMappingTest(unittest.TestCase):
         self.assertEqual(registers.acquisition.writes["sine_source_phase_inc"], 123456)
         self.assertEqual(registers.acquisition.writes["sine_source_amplitude"], 3456)
 
-    def test_sine_source_a_am_frequency_uses_b_channel_parameter(self):
+    def test_each_sine_source_uses_its_own_am_frequency_parameter(self):
         parameters = Parameters()
         parameters.sine_source_am_frequency.value = 111
         parameters.sine_source_a_am_frequency.value = 222
@@ -101,8 +102,37 @@ class SineSourceRegisterMappingTest(unittest.TestCase):
 
         self.assertEqual(registers.acquisition.writes["sine_source_am_phase_inc"], 111)
         self.assertEqual(
-            registers.acquisition.writes["sine_source_a_am_phase_inc"], 111
+            registers.acquisition.writes["sine_source_a_am_phase_inc"], 222
         )
+
+    def test_both_sine_sources_use_the_calibrated_default_amplitude(self):
+        parameters = Parameters()
+
+        self.assertEqual(
+            parameters.sine_source_amplitude.value,
+            parameters.sine_source_a_amplitude.value,
+        )
+        self.assertEqual(parameters.sine_source_amplitude.value, 3110)
+
+    def test_one_amplitude_threshold_drives_kalman_and_scan_register(self):
+        parameters = Parameters()
+        parameters.tpfc_kalman_power_threshold.value = 400
+        registers = make_registers(parameters)
+
+        registers.write_registers()
+
+        raw_threshold = registers.acquisition.writes[
+            "kalman_targets_power_threshold_target_cmd"
+        ]
+        restored_threshold = (
+            FixedPointConverter.cordic_magnitude_to_amplitude(
+                raw_threshold,
+                25,
+                10,
+            )
+        )
+        self.assertAlmostEqual(restored_threshold, 400, delta=0.001)
+        self.assertFalse(hasattr(parameters, "scan_power_threshold"))
 
     def test_modulation_frequency_change_does_not_record_fast_a_iq(self):
         parameters = Parameters()

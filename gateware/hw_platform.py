@@ -172,18 +172,15 @@ class Platform(XilinxPlatform):
         self.toolchain.pre_synthesis_commands.append(
             "read_xdc -ref processing_system7_v5_4_processing_system7 ../verilog/system_processing_system7_0_0.xdc"  # noqa: E501
         )
+        self.toolchain.pre_synthesis_commands.append(
+            "read_xdc ../verilog/linien_clock_groups.xdc"
+        )
         self.toolchain.with_phys_opt = True
 
     def do_finalize(self, fragment):
         try:
             clk125 = self.lookup_request("clk125")
             self.add_period_constraint(clk125.p, 8)
-            self.add_platform_command(
-                "set_clock_groups -asynchronous "
-                "-group [get_clocks -include_generated_clocks {clk}] "
-                "-group [get_clocks -include_generated_clocks clk_fpga_0]",
-                clk=clk125.p,
-            )
             for i in range(2):
                 try:
                     _ = self.lookup_request("adc", i)
