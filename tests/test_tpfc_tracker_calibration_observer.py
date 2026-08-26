@@ -363,8 +363,31 @@ class TPFCTrackerCalibrationObserverTest(unittest.TestCase):
 
         self.assertTrue(positive_error.valid)
         self.assertTrue(negative_error.valid)
-        self.assertLess(positive_error.time_offset_fs, 0.0)
-        self.assertGreater(negative_error.time_offset_fs, 0.0)
+        self.assertGreater(positive_error.time_offset_fs, 0.0)
+        self.assertLess(negative_error.time_offset_fs, 0.0)
+        self.assertAlmostEqual(
+            positive_error.time_offset_fs,
+            500.0 / 1.5069,
+            places=6,
+        )
+
+    def test_default_mapping_round_trips_kalman_time_to_pid_error(self):
+        tracker = TPFCTrackerService(
+            device=FakeTrackerRegisters(),
+            kalman_params=make_kalman_params(),
+        )
+
+        for error_value in (-0.95, -0.25, 0.0, 0.25, 0.95):
+            observation = tracker._observe_timing_calibration(
+                error_value,
+                4.0,
+            )
+            self.assertTrue(observation.valid)
+            self.assertAlmostEqual(
+                tracker._time_fs_to_pid_error(observation.time_offset_fs),
+                error_value,
+                places=6,
+            )
 
     def test_runtime_diagnostics_expose_kalman_timing_values(self):
         tracker = TPFCTrackerService(

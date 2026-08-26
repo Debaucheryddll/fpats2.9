@@ -37,6 +37,7 @@ sys.modules.setdefault("appdirs", fake_appdirs)
 
 from linien_server.tracking.timing_calibration import (
     PMF_20260703_V1,
+    SCOPE_20260826_LINEAR_V1,
     TimingCalibration,
 )
 from scripts.replay_timing_calibration import (
@@ -53,35 +54,47 @@ class TimingCalibrationTest(unittest.TestCase):
     def test_profile_has_expected_zero_slope_and_error_range(self):
         self.assertEqual(
             self.calibration.profile.calibration_id,
-            "pmf_20260703_v1",
+            "scope_20260826_linear_v1",
         )
         self.assertAlmostEqual(
             self.calibration.zero_slope_per_ps,
-            -8.290665359836884,
+            1.5069,
             places=12,
         )
         self.assertAlmostEqual(
             self.calibration.max_error,
-            0.8141979998556936,
+            1.0,
             places=12,
         )
         self.assertAlmostEqual(
             self.calibration.min_error,
-            -0.8556283573815239,
+            -1.0,
             places=12,
         )
 
-    def test_forward_curve_is_strictly_decreasing_and_zero_centered(self):
-        time_fs = np.linspace(-110.0, 110.0, 2_201)
+    def test_forward_curve_is_strictly_increasing_and_zero_centered(self):
+        limit_fs = self.calibration.profile.time_limit_fs
+        time_fs = np.linspace(-limit_fs, limit_fs, 2_201)
         error = self.calibration.time_to_error(time_fs)
 
-        self.assertTrue(np.all(np.diff(error) < 0))
+        self.assertTrue(np.all(np.diff(error) > 0))
         self.assertEqual(self.calibration.time_to_error(0.0), 0.0)
-        self.assertGreater(self.calibration.time_to_error(-50.0), 0.0)
-        self.assertLess(self.calibration.time_to_error(50.0), 0.0)
+        self.assertLess(self.calibration.time_to_error(-50.0), 0.0)
+        self.assertGreater(self.calibration.time_to_error(50.0), 0.0)
+        self.assertAlmostEqual(
+            self.calibration.time_to_error(-limit_fs),
+            -1.0,
+            places=12,
+        )
+        self.assertAlmostEqual(
+            self.calibration.time_to_error(limit_fs),
+            1.0,
+            places=12,
+        )
 
     def test_lookup_round_trip_is_sub_millifemtosecond(self):
-        reference_fs = np.linspace(-110.0, 110.0, 4_401)
+        limit_fs = self.calibration.profile.time_limit_fs
+        reference_fs = np.linspace(-limit_fs, limit_fs, 4_401)
         error = self.calibration.time_to_error(reference_fs)
         estimate_fs, valid = self.calibration.calibrate_many(error)
 
@@ -109,11 +122,17 @@ class TimingCalibrationTest(unittest.TestCase):
 
     def test_non_monotonic_profile_is_rejected(self):
         invalid_profile = replace(
-            PMF_20260703_V1,
-            coefficients_u1_to_un=(1.0,),
+            SCOPE_20260826_LINEAR_V1,
+            coefficients_u1_to_un=(1.0, 0.0, -1.0),
         )
-        with self.assertRaisesRegex(ValueError, "strictly decreasing"):
+        with self.assertRaisesRegex(ValueError, "strictly monotonic"):
             TimingCalibration(profile=invalid_profile)
+
+    def test_legacy_negative_slope_profile_remains_supported(self):
+        calibration = TimingCalibration(profile=PMF_20260703_V1)
+        self.assertLess(calibration.zero_slope_per_ps, 0.0)
+        self.assertGreater(calibration.time_to_error(-50.0), 0.0)
+        self.assertLess(calibration.time_to_error(50.0), 0.0)
 
 
 class TimingCalibrationReplayTest(unittest.TestCase):
@@ -179,7 +198,7 @@ class TimingCalibrationReplayTest(unittest.TestCase):
             )
             self.assertEqual(
                 saved_report["profile"]["calibration_id"],
-                "pmf_20260703_v1",
+                "scope_20260826_linear_v1",
             )
             self.assertTrue(saved_report["acceptance_passed"])
 

@@ -1,8 +1,8 @@
 """Timing-discriminator calibration for the measured A/B error signal.
 
-This module is deliberately independent from the live TPFC tracker.  Stage-one
-validation can therefore exercise the calibration without changing the Kalman,
-FPGA, PID, or closed-loop control paths.
+This module is deliberately independent from the live TPFC tracker so the
+error-to-time mapping can be validated without changing the Kalman, FPGA, PID,
+or closed-loop control paths.
 """
 
 from __future__ import annotations
@@ -53,6 +53,24 @@ PMF_20260703_V1 = TimingCalibrationProfile(
 )
 
 
+# The 2026-08-26 contiguous capture gives a positive central discriminator
+# slope dE/dt = 1.5069 / ps.  With E=0 defined as zero timing offset, E=+/-1
+# therefore maps to +/-663.6140 fs (a total span of 1.32723 ps).
+SCOPE_20260826_LINEAR_V1 = TimingCalibrationProfile(
+    calibration_id="scope_20260826_linear_v1",
+    source_data="scope_contiguous_81920_20260826_151752_299073.csv",
+    scan_speed_ps_per_s=0.0,
+    time_limit_fs=1_000.0 / 1.5069,
+    time_scale_fs=1_000.0,
+    coefficients_u1_to_un=(1.5069,),
+    fit_r_squared=0.9999930717240394,
+    fit_rmse_error=0.0007541017638931155,
+)
+
+
+DEFAULT_TIMING_CALIBRATION_PROFILE = SCOPE_20260826_LINEAR_V1
+
+
 @dataclass(frozen=True)
 class TimingCalibrationResult:
     """Result of calibrating one normalized error-signal sample."""
@@ -72,7 +90,7 @@ class TimingCalibration:
 
     def __init__(
         self,
-        profile: TimingCalibrationProfile = PMF_20260703_V1,
+        profile: TimingCalibrationProfile = DEFAULT_TIMING_CALIBRATION_PROFILE,
         lut_points: int = 22_001,
     ) -> None:
         if profile.time_limit_fs <= 0:
@@ -91,20 +109,26 @@ class TimingCalibration:
             lut_points,
             dtype=float,
         )
-        error_descending = np.asarray(
+        error_values = np.asarray(
             self.time_to_error(self.time_axis_fs),
             dtype=float,
         )
 
-        if not np.all(np.diff(error_descending) < 0):
+        differences = np.diff(error_values)
+        if np.all(differences > 0):
+            self.error_axis = error_values.copy()
+            self.inverse_time_axis_fs = self.time_axis_fs.copy()
+        elif np.all(differences < 0):
+            self.error_axis = error_values[::-1].copy()
+            self.inverse_time_axis_fs = self.time_axis_fs[::-1].copy()
+        else:
             raise ValueError(
-                "calibration polynomial must be strictly decreasing over "
+                "calibration polynomial must be strictly monotonic over "
                 "the configured timing range"
             )
 
-        # np.interp requires an ascending independent axis.
-        self.error_axis = error_descending[::-1].copy()
-        self.inverse_time_axis_fs = self.time_axis_fs[::-1].copy()
+        # np.interp requires an ascending independent axis.  The branch above
+        # preserves positive-slope profiles and reverses negative-slope ones.
         self.min_error = float(self.error_axis[0])
         self.max_error = float(self.error_axis[-1])
 
@@ -198,4 +222,3 @@ class TimingCalibration:
             self.inverse_time_axis_fs,
         )
         return time_offsets.reshape(values.shape), valid.reshape(values.shape)
-
