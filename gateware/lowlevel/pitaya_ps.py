@@ -33,6 +33,8 @@ from migen import (
 )
 from misoc.interconnect import csr_bus, wishbone
 
+from gateware.lowlevel.continuous_capture import HP0_AXI_LAYOUT
+
 sys_layout = [
     ("rstn", 1, DIR_M_TO_S),
     ("clk", 1, DIR_M_TO_S),
@@ -95,6 +97,7 @@ class PitayaPS(Module):
     def __init__(self, cpu):
         self.fclk = Signal(4)
         self.frstn = Signal(4)
+        self.hp0 = Record(HP0_AXI_LAYOUT)
 
         ###
 
@@ -175,6 +178,28 @@ class PitayaPS(Module):
             i_M_AXI_GP0_BRESP=axi.bresp,
             i_M_AXI_GP0_RRESP=axi.rresp,
             i_M_AXI_GP0_RDATA=axi.rdata,
+            i_S_AXI_HP0_ACLK=ClockSignal(),
+            i_S_AXI_HP0_AWID=self.hp0.awid,
+            i_S_AXI_HP0_AWADDR=self.hp0.awaddr,
+            i_S_AXI_HP0_AWLEN=self.hp0.awlen,
+            i_S_AXI_HP0_AWSIZE=self.hp0.awsize,
+            i_S_AXI_HP0_AWBURST=self.hp0.awburst,
+            i_S_AXI_HP0_AWLOCK=self.hp0.awlock,
+            i_S_AXI_HP0_AWCACHE=self.hp0.awcache,
+            i_S_AXI_HP0_AWPROT=self.hp0.awprot,
+            i_S_AXI_HP0_AWQOS=self.hp0.awqos,
+            i_S_AXI_HP0_AWVALID=self.hp0.awvalid,
+            o_S_AXI_HP0_AWREADY=self.hp0.awready,
+            i_S_AXI_HP0_WID=self.hp0.wid,
+            i_S_AXI_HP0_WDATA=self.hp0.wdata,
+            i_S_AXI_HP0_WSTRB=self.hp0.wstrb,
+            i_S_AXI_HP0_WLAST=self.hp0.wlast,
+            i_S_AXI_HP0_WVALID=self.hp0.wvalid,
+            o_S_AXI_HP0_WREADY=self.hp0.wready,
+            o_S_AXI_HP0_BID=self.hp0.bid,
+            o_S_AXI_HP0_BRESP=self.hp0.bresp,
+            o_S_AXI_HP0_BVALID=self.hp0.bvalid,
+            i_S_AXI_HP0_BREADY=self.hp0.bready,
             i_SPI0_SS_I=0,
             # i_SPI0_SS_I=spi.ss_i,
             # o_SPI0_SS_O=spi.ss_o,
@@ -195,6 +220,33 @@ class PitayaPS(Module):
             # o_SPI0_MISO_T=spi.miso_t,
             i_USB0_VBUS_PWRFAULT=0,
         )
+
+    def connect_hp0(self, master):
+        """Connect a 64-bit AXI3 write master to the PS HP0 slave port."""
+
+        return [
+            self.hp0.awid.eq(master.awid),
+            self.hp0.awaddr.eq(master.awaddr),
+            self.hp0.awlen.eq(master.awlen),
+            self.hp0.awsize.eq(master.awsize),
+            self.hp0.awburst.eq(master.awburst),
+            self.hp0.awlock.eq(master.awlock),
+            self.hp0.awcache.eq(master.awcache),
+            self.hp0.awprot.eq(master.awprot),
+            self.hp0.awqos.eq(master.awqos),
+            self.hp0.awvalid.eq(master.awvalid),
+            master.awready.eq(self.hp0.awready),
+            self.hp0.wid.eq(master.wid),
+            self.hp0.wdata.eq(master.wdata),
+            self.hp0.wstrb.eq(master.wstrb),
+            self.hp0.wlast.eq(master.wlast),
+            self.hp0.wvalid.eq(master.wvalid),
+            master.wready.eq(self.hp0.wready),
+            master.bid.eq(self.hp0.bid),
+            master.bresp.eq(self.hp0.bresp),
+            master.bvalid.eq(self.hp0.bvalid),
+            self.hp0.bready.eq(master.bready),
+        ]
 
 
 class Axi2Sys(Module):
@@ -364,18 +416,38 @@ class SysCDC(Module):
 
 
 class Sys2CSR(Module):
-    def __init__(self):
+    def __init__(self, direct_address=False):
         self.csr = csr_bus.Interface()
         self.sys = Record(sys_layout)
 
         ###
 
         stb = Signal()
-        self.sync += [
-            stb.eq(self.sys.wen | self.sys.ren),
-            self.csr.adr.eq(self.sys.addr[2:]),
-            self.csr.we.eq(self.sys.wen),
-            self.csr.dat_w.eq(self.sys.wdata),
-            self.sys.ack.eq(stb),
-            self.sys.rdata.eq(self.csr.dat_r),
-        ]
+        if direct_address:
+            # CSRBankArray registers its read data.  Feeding it another
+            # registered address and then registering the returned value, as
+            # the legacy path below does, makes a one-shot SYS transaction
+            # return the CSR selected while the bus was idle.  That was
+            # invisible when the housekeeping bank contained only address 0,
+            # but it breaks additional diagnostic registers.  Keep the
+            # address/data path combinational and retain the two-cycle ACK so
+            # the selected CSR has one clock edge to update its read data.
+            self.comb += [
+                self.csr.adr.eq(self.sys.addr[2:]),
+                self.csr.we.eq(self.sys.wen),
+                self.csr.dat_w.eq(self.sys.wdata),
+                self.sys.rdata.eq(self.csr.dat_r),
+            ]
+            self.sync += [
+                stb.eq(self.sys.wen | self.sys.ren),
+                self.sys.ack.eq(stb),
+            ]
+        else:
+            self.sync += [
+                stb.eq(self.sys.wen | self.sys.ren),
+                self.csr.adr.eq(self.sys.addr[2:]),
+                self.csr.we.eq(self.sys.wen),
+                self.csr.dat_w.eq(self.sys.wdata),
+                self.sys.ack.eq(stb),
+                self.sys.rdata.eq(self.csr.dat_r),
+            ]

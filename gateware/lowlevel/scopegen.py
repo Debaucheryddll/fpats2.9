@@ -55,14 +55,26 @@ class ScopeGen(Module, AutoCSR):
         self.scope_sys = Record(sys_layout)
         self.asg_sys = Record(sys_layout)
 
-        adc_a = Signal((width, True))
-        adc_a_q = Signal((width, True))
-        adc_b = Signal((width, True))
-        adc_b_q = Signal((width, True))
+        # The four capture lanes have fixed experiment semantics.  Amplitudes
+        # are unsigned 25-bit magnitudes and use the upper 14 bits in the scope
+        # RAM.  The error lane contains a range-limited signed Q10 integer, so
+        # its lower 14 bits must be preserved instead of applying the generic
+        # 25-to-14-bit right shift.
+        self.amplitude_a = Signal(width, name="amplitude_a")
+        self.amplitude_b = Signal(width, name="amplitude_b")
+        self.error_signal_q10 = Signal((width, True), name="error_signal_q10")
+        self.auxiliary_signal = Signal(
+            (width, True), name="auxiliary_signal"
+        )
         dac_a = Signal((width, True))
         dac_b = Signal((width, True))
 
-        self.signal_in = adc_a, adc_b, adc_a_q, adc_b_q
+        self.signal_in = (
+            self.amplitude_a,
+            self.amplitude_b,
+            self.error_signal_q10,
+            self.auxiliary_signal,
+        )
         self.signal_out = dac_a, dac_b
         self.state_in = ()
         self.state_out = ()
@@ -78,16 +90,19 @@ class ScopeGen(Module, AutoCSR):
         self.writing_data_now = Signal()
         self.scope_written_data = Signal((14, True))
         self.scope_position = Signal(14)
+        self.continuous_sample_valid = Signal()
+        self.continuous_sample_data = Signal(64)
 
         self.specials.scope = Instance(
             "red_pitaya_scope",
             i_automatically_rearm_i=self.automatically_rearm,
-            i_adc_a_i=adc_a >> s,
-            i_adc_b_i=adc_b >> s,
-            i_adc_a_q_i=adc_a_q >> s,
-            i_adc_b_q_i=adc_b_q >> s,
-            # i_adc_a_q_i=0b11111111111111,
-            # i_adc_b_q_i=0b11111111111111,
+            i_amplitude_a_i=self.amplitude_a[s:],
+            i_amplitude_b_i=self.amplitude_b[s:],
+            i_error_signal_q10_i=self.error_signal_q10[:14],
+            # The auxiliary format is intentionally provisional.  It is zero
+            # in the Stage 2 mapping and retains the legacy upper-bit view
+            # until the fourth signal and its fixed-point contract are chosen.
+            i_auxiliary_signal_i=self.auxiliary_signal[s:],
             i_adc_clk_i=ClockSignal(),
             i_adc_rstn_i=~ResetSignal(),
             i_trig_ext_i=ext_scope_trigger | automatic_trigger_signal,
@@ -105,4 +120,6 @@ class ScopeGen(Module, AutoCSR):
             o_written_data=self.scope_written_data,
             o_scope_position=self.scope_position,
             o_scope_writing_now=self.writing_data_now,
+            o_continuous_sample_valid_o=self.continuous_sample_valid,
+            o_continuous_sample_data_o=self.continuous_sample_data,
         )

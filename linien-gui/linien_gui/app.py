@@ -16,8 +16,10 @@
 # along with Linien.  If not, see <http://www.gnu.org/licenses/>.
 
 import logging
+import pickle
 import signal
 import sys
+from time import monotonic
 
 import click
 from linien_client.connection import LinienClient
@@ -30,10 +32,6 @@ from linien_gui.ui.version_checker import VersionCheckerThread
 from PyQt5 import QtWidgets
 from PyQt5.QtCore import pyqtSignal
 from pyqtgraph.Qt import QtCore
-
-import pickle
-from datetime import datetime
-from pathlib import Path
 
 sys.path += [str(UI_PATH)]
 
@@ -48,31 +46,71 @@ class LinienApp(QtWidgets.QApplication):
         super(LinienApp, self).__init__(*args, **kwargs)
 
         self.settings = load_settings()
-        self.recorded_plot_data: list[tuple[float, bytes | dict]] = []
         self._decoded_to_plot_callbacks = []
+        self._connection_perf_first_plot_logged = False
 
         self.main_window = MainWindow()
         self.device_manager = DeviceManager()
         self.psd_window = PSDWindow()
         self.device_manager.show()
         self.aboutToQuit.connect(self.quit)
-        self.aboutToQuit.connect(self.save_recorded_plot_data)
 
     def client_connected(self, client: LinienClient):
+        connect_ui_started = monotonic()
+        logger.info(
+            "CONN_PERF gui client_connected_start host=%s name=%s",
+            client.device.host,
+            client.device.name,
+        )
+
+        window_started = monotonic()
         self.device_manager.hide()
         self.main_window.show(client.device.host, client.device.name)
+        logger.info(
+            "CONN_PERF gui show_main_window elapsed_s=%.3f",
+            monotonic() - window_started,
+        )
 
-        self.client = client    
+        assign_started = monotonic()
+        self.client = client
         self.control = client.control
         self.parameters = client.parameters
+        logger.info(
+            "CONN_PERF gui assign_connection_refs elapsed_s=%.3f",
+            monotonic() - assign_started,
+        )
+
+        callback_started = monotonic()
         self.parameters.to_plot.add_callback(self._dispatch_to_plot_data)
+        logger.info(
+            "CONN_PERF gui register_to_plot_callback elapsed_s=%.3f",
+            monotonic() - callback_started,
+        )
 
-
+        emit_started = monotonic()
         self.connection_established.emit()
+        logger.info(
+            "CONN_PERF gui connection_established_callbacks elapsed_s=%.3f",
+            monotonic() - emit_started,
+        )
 
+        poll_started = monotonic()
         self.periodically_check_for_changed_parameters()
+        logger.info(
+            "CONN_PERF gui initial_change_poll elapsed_s=%.3f",
+            monotonic() - poll_started,
+        )
 
+        version_started = monotonic()
         self.check_for_new_version()
+        logger.info(
+            "CONN_PERF gui version_checker_started elapsed_s=%.3f",
+            monotonic() - version_started,
+        )
+        logger.info(
+            "CONN_PERF gui client_connected_total elapsed_s=%.3f",
+            monotonic() - connect_ui_started,
+        )
 
     def periodically_check_for_changed_parameters(self):
         if hasattr(self, "client") and self.client and self.client.connected:
@@ -119,20 +157,34 @@ class LinienApp(QtWidgets.QApplication):
         self._decoded_to_plot_callbacks.append(callback)
 
     def _dispatch_to_plot_data(self, to_plot: bytes | dict | None) -> None:
-        self.record_plot_data(to_plot)
+        dispatch_started = monotonic()
+        log_first_plot = (
+            not self._connection_perf_first_plot_logged and to_plot is not None
+        )
 
         if to_plot is None:
             return
 
         decoded = to_plot
+        decode_started = monotonic()
         if isinstance(to_plot, (bytes, bytearray, memoryview)):
             try:
                 decoded = pickle.loads(to_plot)
             except Exception:
+                if log_first_plot:
+                    self._connection_perf_first_plot_logged = True
+                    logger.exception(
+                        "CONN_PERF gui first_to_plot_dispatch_failed "
+                        "payload_bytes=%s decode_s=%.6f",
+                        len(to_plot),
+                        monotonic() - decode_started,
+                    )
                 return
         elif not isinstance(to_plot, dict):
             return
+        decode_elapsed = monotonic() - decode_started
 
+        callbacks_started = monotonic()
         for callback in self._decoded_to_plot_callbacks:
             try:
                 callback(decoded)
@@ -142,23 +194,21 @@ class LinienApp(QtWidgets.QApplication):
                     "remaining callbacks.",
                     callback,
                 )
+        callbacks_elapsed = monotonic() - callbacks_started
 
-    def record_plot_data(self, to_plot: bytes | dict | None) -> None:
-        if to_plot is None:
-            return
-        timestamp = QtCore.QTime.currentTime().msecsSinceStartOfDay() / 1000.0
-        self.recorded_plot_data.append((timestamp, to_plot))
-
-    def save_recorded_plot_data(self) -> None:
-        if not self.recorded_plot_data:
-            return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_dir = Path(r"E:\testlinien\FPATS\data")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / f"plot_data_{timestamp}.pkl"
-        with output_path.open("wb") as file_handle:
-            pickle.dump(self.recorded_plot_data, file_handle)
-        logger.info("Saved plot data recording to %s", output_path)
+        if log_first_plot:
+            self._connection_perf_first_plot_logged = True
+            payload_bytes = len(to_plot) if hasattr(to_plot, "__len__") else None
+            logger.info(
+                "CONN_PERF gui first_to_plot_dispatch payload_bytes=%s "
+                "decode_s=%.6f callbacks_s=%.6f total_s=%.6f "
+                "callback_count=%d",
+                payload_bytes,
+                decode_elapsed,
+                callbacks_elapsed,
+                monotonic() - dispatch_started,
+                len(self._decoded_to_plot_callbacks),
+            )
 
 
 # ignore type, otherwise "Argument 1 has incompatible type "Callable[[int, bool, str |

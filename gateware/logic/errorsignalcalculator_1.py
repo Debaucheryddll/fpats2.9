@@ -1,8 +1,6 @@
 #
 # 误差信号计算器模块
 # 计算定点归一化幅值误差
-from math import ceil
-
 from migen import If, Module, Signal
 from misoc.interconnect.csr import AutoCSR, CSRStatus, CSRStorage
 
@@ -11,17 +9,23 @@ from gateware.logic.cordic import Cordic
 from gateware.logic.divider_1 import PipelinedFloatDivider
 
 CORDIC_CIRCULAR_GAIN = 1.646760258121
-AMPLITUDE_COUNTS_PER_VOLT = 2788.491911042814
-ERROR_AMPLITUDE_THRESHOLD_VOLTS = 0.001
+ERROR_AMPLITUDE_THRESHOLD_COUNTS = 3
+ERROR_AMPLITUDE_RELEASE_COUNTS = 2
+AMPLITUDE_GAIN_FRACTIONAL_BITS = 12
+MAIN_PULSE_THRESHOLD_COUNTS = 200
+MAIN_PULSE_WINDOW_CYCLES = 2000
+MAIN_PULSE_WINDOW_COUNTER_WIDTH = 17
+# FastChain's IQ demodulator is also a circular CORDIC. Its I/Q outputs
+# therefore retain the gain G. Use 1/G as the base magnitude gain so the
+# public amplitude CSRs represent ADC-equivalent counts.
+DEMOD_CORDIC_COMPENSATION_RAW = round(
+    (1 << AMPLITUDE_GAIN_FRACTIONAL_BITS) / CORDIC_CIRCULAR_GAIN
+)
 
 
-def amplitude_voltage_to_cordic_raw(volts, fractional_bits):
-    """Convert a calibrated voltage magnitude to the FPGA CORDIC scale."""
-
-    restored_counts = volts * AMPLITUDE_COUNTS_PER_VOLT
-    return ceil(
-        restored_counts * (1 << fractional_bits) * CORDIC_CIRCULAR_GAIN / 4
-    )
+def amplitude_counts_to_cordic_raw(counts, fractional_bits):
+    """Convert restored input-scale amplitude counts to the FPGA CORDIC scale."""
+    return round(counts * (1 << fractional_bits) * CORDIC_CIRCULAR_GAIN / 4)
 
 
 class ErrorSignalCalculator(Module, AutoCSR):
@@ -31,8 +35,7 @@ class ErrorSignalCalculator(Module, AutoCSR):
 
     def __init__(self, width=25, fractional_bits=10):
         GAIN_WIDTH = 16
-        GAIN_FRACTIONAL_BITS = 12
-        UNITY_GAIN = 1 << GAIN_FRACTIONAL_BITS
+        GAIN_FRACTIONAL_BITS = AMPLITUDE_GAIN_FRACTIONAL_BITS
 
         # --- 1. 定义输入/输出 ---
         self.i_a = Signal((width, True))
@@ -45,7 +48,12 @@ class ErrorSignalCalculator(Module, AutoCSR):
         self.amplitude_signal_b_out = Signal(width, name="amplitude_signal_b_out")
 
         self.signal_in = []
-        self.signal_out = [self.out_e, self.amplitude_signal_out]
+        self.signal_out = [
+            self.out_e,
+            self.amplitude_signal_out,
+            self.amplitude_signal_a_out,
+            self.amplitude_signal_b_out,
+        ]
         self.state_in = []
         self.state_out = []
 
@@ -61,10 +69,26 @@ class ErrorSignalCalculator(Module, AutoCSR):
             width, name="amplitude_signal_b_out"
         )
         self.csr_amplitude_gain_a = CSRStorage(
-            GAIN_WIDTH, reset=UNITY_GAIN, name="amplitude_gain_a"
+            GAIN_WIDTH,
+            reset=DEMOD_CORDIC_COMPENSATION_RAW,
+            name="amplitude_gain_a",
         )
         self.csr_amplitude_gain_b = CSRStorage(
-            GAIN_WIDTH, reset=UNITY_GAIN, name="amplitude_gain_b"
+            GAIN_WIDTH,
+            reset=DEMOD_CORDIC_COMPENSATION_RAW,
+            name="amplitude_gain_b",
+        )
+        self.csr_main_pulse_threshold = CSRStorage(
+            width - 1,
+            reset=amplitude_counts_to_cordic_raw(
+                MAIN_PULSE_THRESHOLD_COUNTS, fractional_bits
+            ),
+            name="main_pulse_threshold",
+        )
+        self.csr_main_pulse_window_cycles = CSRStorage(
+            MAIN_PULSE_WINDOW_COUNTER_WIDTH,
+            reset=MAIN_PULSE_WINDOW_CYCLES,
+            name="main_pulse_window_cycles",
         )
         # --- 2. CORDIC 幅值计算 ---
         # I/Q 在进入 CORDIC 前统一右移两位。即使 I 和 Q 都达到 25 位
@@ -74,7 +98,7 @@ class ErrorSignalCalculator(Module, AutoCSR):
         self.submodules.cordic_a = Cordic(
             width=width,
             stages=width,
-            guard=2,
+            guard=1,
             eval_mode="pipelined",
             cordic_mode="vector",
             func_mode="circular",
@@ -82,7 +106,7 @@ class ErrorSignalCalculator(Module, AutoCSR):
         self.submodules.cordic_b = Cordic(
             width=width,
             stages=width,
-            guard=2,
+            guard=1,
             eval_mode="pipelined",
             cordic_mode="vector",
             func_mode="circular",
@@ -117,6 +141,8 @@ class ErrorSignalCalculator(Module, AutoCSR):
         amplitude_b_scaled = Signal(gain_scaled_width)
         amplitude_a_corrected = Signal(width)
         amplitude_b_corrected = Signal(width)
+        amplitude_a_for_error = Signal(width)
+        amplitude_b_for_error = Signal(width)
 
         self.sync += [
             amplitude_a_product.eq(
@@ -146,6 +172,14 @@ class ErrorSignalCalculator(Module, AutoCSR):
                 amplitude_b_corrected.eq(amplitude_b_scaled[:width]),
             ),
         ]
+        # Isolate the error/divider path from the gain-product scaling and
+        # saturation muxes.  Without this stage, the registered DSP product
+        # could feed those muxes, both magnitude comparisons and the out_e
+        # control path in one 8 ns clock period.
+        self.sync += [
+            amplitude_a_for_error.eq(amplitude_a_corrected),
+            amplitude_b_for_error.eq(amplitude_b_corrected),
+        ]
 
         # --- 4. 计算分子和分母 ---
         numerator = Signal((width, True))
@@ -155,28 +189,36 @@ class ErrorSignalCalculator(Module, AutoCSR):
         amplitude_b_signed = Signal((width, True))
 
         DENOMINATOR_THRESHOLD = 4
-        error_amplitude_threshold_raw = amplitude_voltage_to_cordic_raw(
-            ERROR_AMPLITUDE_THRESHOLD_VOLTS, fractional_bits
-        )
-        self.error_amplitude_threshold_raw = error_amplitude_threshold_raw
-        amplitudes_above_threshold = Signal()
         safe_to_divide = Signal()
+        self.error_input_valid = Signal(name="error_input_valid")
         error_limit = Signal((width, True))
+        main_pulse_above_threshold = Signal()
+        main_pulse_above_threshold_d = Signal()
+        main_pulse_trigger = Signal()
+        main_pulse_window_counter = Signal(MAIN_PULSE_WINDOW_COUNTER_WIDTH)
+        main_pulse_window_active = Signal()
+        main_pulse_total_registered = Signal(width)
 
         self.comb += [
-            amplitude_a_signed.eq(amplitude_a_corrected),
-            amplitude_b_signed.eq(amplitude_b_corrected),
+            amplitude_a_signed.eq(amplitude_a_for_error),
+            amplitude_b_signed.eq(amplitude_b_for_error),
             error_limit.eq(1 << fractional_bits),
             numerator.eq(amplitude_a_signed - amplitude_b_signed),
-            denominator_wide.eq(amplitude_a_corrected + amplitude_b_corrected),
-            amplitudes_above_threshold.eq(
-                (amplitude_a_corrected >= error_amplitude_threshold_raw)
-                & (amplitude_b_corrected >= error_amplitude_threshold_raw)
+            denominator_wide.eq(amplitude_a_for_error + amplitude_b_for_error),
+            main_pulse_above_threshold.eq(
+                main_pulse_total_registered
+                >= self.csr_main_pulse_threshold.storage
             ),
-            # A、B 两路都超过幅值门限且分母有效时，才允许除法。
+            main_pulse_trigger.eq(
+                main_pulse_above_threshold & ~main_pulse_above_threshold_d
+            ),
+            main_pulse_window_active.eq(
+                main_pulse_trigger | (main_pulse_window_counter != 0)
+            ),
+            self.error_input_valid.eq(main_pulse_window_active),
             safe_to_divide.eq(
-                amplitudes_above_threshold
-                & (denominator > DENOMINATOR_THRESHOLD)
+                (denominator > DENOMINATOR_THRESHOLD)
+                & main_pulse_window_active
             ),
         ]
         self.comb += [
@@ -186,6 +228,26 @@ class ErrorSignalCalculator(Module, AutoCSR):
             ).Else(
                 denominator.eq(denominator_wide[:width]),
             )
+        ]
+
+        # Detect a rising crossing of the configurable high threshold and open
+        # a causal window from that crossing. The registered A+B value keeps
+        # the threshold comparator off the magnitude/divider critical path.
+        self.sync += [
+            main_pulse_total_registered.eq(denominator),
+            main_pulse_above_threshold_d.eq(main_pulse_above_threshold),
+            If(
+                main_pulse_trigger,
+                If(
+                    self.csr_main_pulse_window_cycles.storage > 0,
+                    main_pulse_window_counter.eq(
+                        self.csr_main_pulse_window_cycles.storage - 1
+                    ),
+                ).Else(main_pulse_window_counter.eq(0)),
+            ).Elif(
+                main_pulse_window_counter != 0,
+                main_pulse_window_counter.eq(main_pulse_window_counter - 1),
+            ),
         ]
 
         # --- 4. 实例化定点数除法器 ---
@@ -207,8 +269,10 @@ class ErrorSignalCalculator(Module, AutoCSR):
         ]
 
         # --- 6. 获取最终输出 ---
-        # done 是单周期脉冲：有新结果就更新 out_e
-        # 当分母太小且流水线空闲时，把 out_e 清零（可选逻辑，保持你原有行为）
+        # done is the validity marker delayed through the complete divider
+        # pipeline. Only transactions accepted during the causal main-pulse
+        # window can assert it, so the quotient and its validity are aligned.
+        # Outside those valid result cycles Stage 12 drives the error to zero.
         limited_quotient = Signal((width, True))
         self.comb += [
             If(
@@ -223,65 +287,24 @@ class ErrorSignalCalculator(Module, AutoCSR):
         ]
         self.sync += [
             If(
-                ~amplitudes_above_threshold,
-                self.out_e.eq(0),
-            ).Elif(
                 self.divider.done,
                 self.out_e.eq(limited_quotient),
-            ).Elif(~safe_to_divide & ~self.divider.busy, self.out_e.eq(0))
+            ).Else(self.out_e.eq(0))
         ]
 
-        AMPLITUDE_SMOOTH_SHIFT = 3
-
-        def smooth_amplitude(source):
-            filtered = Signal(width)
-            source_pipe = Signal(width)
-            source_signed = Signal((width + 1, True))
-            filtered_signed = Signal((width + 1, True))
-            delta = Signal((width + 1, True))
-            raw_step = Signal((width + 1, True))
-            step = Signal((width + 1, True))
-            next_value = Signal((width + 1, True))
-            filtered_next = Signal(width)
-
-            self.comb += [
-                source_signed.eq(source_pipe),
-                filtered_signed.eq(filtered),
-                delta.eq(source_signed - filtered_signed),
-                raw_step.eq(delta >> AMPLITUDE_SMOOTH_SHIFT),
-                If(
-                    raw_step == 0,
-                    If(delta > 0, step.eq(1))
-                    .Elif(delta < 0, step.eq(-1))
-                    .Else(step.eq(0)),
-                ).Else(
-                    step.eq(raw_step),
-                ),
-                next_value.eq(filtered_signed + step),
-                If(
-                    next_value < 0,
-                    filtered_next.eq(0),
-                ).Elif(
-                    next_value > ((1 << width) - 1),
-                    filtered_next.eq((1 << width) - 1),
-                ).Else(
-                    filtered_next.eq(next_value[:width]),
-                ),
-            ]
-            self.sync += [
-                source_pipe.eq(source),
-                filtered.eq(filtered_next),
-            ]
-            return filtered
-
-        amplitude_a_filtered = smooth_amplitude(amplitude_a_corrected)
-        amplitude_b_filtered = smooth_amplitude(amplitude_b_corrected)
+        # Publish the instantaneous gain-corrected CORDIC magnitudes.  The
+        # former first-order smoother hid real amplitude changes and placed a
+        # subtract/shift/add/saturate feedback chain in a single 8 ns cycle.
+        # Removing it makes the Scope, scalar status and scan power gate all
+        # observe the same current A/B magnitudes used by the error path.
+        amplitude_a_instantaneous = amplitude_a_corrected
+        amplitude_b_instantaneous = amplitude_b_corrected
         amplitude_filtered_wide = Signal(width + 1)
         amplitude_filtered = Signal(width)
 
         self.comb += [
             amplitude_filtered_wide.eq(
-                amplitude_a_filtered + amplitude_b_filtered
+                amplitude_a_instantaneous + amplitude_b_instantaneous
             ),
             If(
                 amplitude_filtered_wide[width],
@@ -294,9 +317,9 @@ class ErrorSignalCalculator(Module, AutoCSR):
             # 将最终的 E 连接到 PS
             self.csr_out_e.status.eq(self.out_e),
             self.csr_amplitude_signal_out.status.eq(amplitude_filtered),
-            self.csr_amplitude_signal_a_out.status.eq(amplitude_a_filtered),
-            self.csr_amplitude_signal_b_out.status.eq(amplitude_b_filtered),
+            self.csr_amplitude_signal_a_out.status.eq(amplitude_a_instantaneous),
+            self.csr_amplitude_signal_b_out.status.eq(amplitude_b_instantaneous),
             self.amplitude_signal_out.eq(amplitude_filtered),
-            self.amplitude_signal_a_out.eq(amplitude_a_filtered),
-            self.amplitude_signal_b_out.eq(amplitude_b_filtered),
+            self.amplitude_signal_a_out.eq(amplitude_a_instantaneous),
+            self.amplitude_signal_b_out.eq(amplitude_b_instantaneous),
         ]

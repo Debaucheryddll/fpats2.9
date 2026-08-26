@@ -15,21 +15,26 @@
 # You should have received a copy of the GNU General Public License
 # along with Linien.  If not, see <http://www.gnu.org/licenses/>.
 
+import logging
 from collections import deque
 from time import time
 
 import numpy as np
 import pyqtgraph as pg
 from linien_common.common import (
+    DECIMATION,
     N_POINTS,
-    check_plot_data,
+    SCOPE_CLOCK_HZ,
 )
 from linien_gui.config import DEFAULT_PLOT_RATE_LIMIT, N_COLORS, Color
+from linien_gui.scope_frame import prepare_scope_display_frame
+from linien_gui.scope_frame_export import (
+    SCOPE_FRAME_EXPORT_COUNT,
+    copy_scope_frame_for_export,
+)
 from linien_gui.utils import get_linien_app_instance
 from linien_gui.voltage_calibration import (
-    AMPLITUDE_COUNTS_PER_VOLT,
-    AMPLITUDE_DISPLAY_FLOOR_VOLTS,
-    ERROR_SIGNAL_COUNTS_PER_UNIT,
+    adc_restored_series_to_calibrated_vpp,
 )
 from PyQt5 import QtGui, QtWidgets
 from PyQt5.QtCore import pyqtSignal
@@ -45,10 +50,11 @@ pg.setConfigOptions(
     exitCleanup=False,
 )
 
-# relation between counts and 1V
-V = 8192
+TARGET_RENDER_FPS = 200
+DEFAULT_FRAME_DURATION_S = (N_POINTS - 1) * DECIMATION / SCOPE_CLOCK_HZ
 
-TARGET_RENDER_FPS = 100
+logger = logging.getLogger(__name__)
+
 
 class TimeXAxis(pg.AxisItem):
     """Plots x axis as time in seconds instead of point number."""
@@ -68,8 +74,7 @@ class TimeXAxis(pg.AxisItem):
 
     def tickStrings(self, values, scale, spacing) -> list[str]:
         values = [scale * v for v in values]
-        precision_specifier = 0
-        return [f"{v:.{precision_specifier}f}" for v in values]
+        return [f"{v:.6g}" for v in values]
 
     def on_lock_changed(self, *args) -> None:
         self.picture = None
@@ -88,7 +93,8 @@ class PlotWidget(pg.PlotWidget):
         self.app = get_linien_app_instance()
         self.app.connection_established.connect(self.on_connection_established)
 
-        self.getAxis("bottom").enableAutoSIPrefix(False)
+        self.getAxis("bottom").enableAutoSIPrefix(True)
+        self.setLabel("bottom", "Time", units="s")
         self.showGrid(x=True, y=True)
 
         # Causes auto-scale button (‘A’ in lower-left corner) to be hidden for this
@@ -101,6 +107,14 @@ class PlotWidget(pg.PlotWidget):
         icon = QtGui.QIcon.fromTheme("view-restore")
         self.reset_view_button.setIcon(icon)
         self.reset_view_button.clicked.connect(self.reset_view)
+        self.amplitude_unit_button = QtWidgets.QPushButton(self)
+        self.amplitude_unit_button.setCheckable(True)
+        self.amplitude_unit_button.setChecked(False)
+        self.amplitude_unit_button.setText("Amplitude: Vpp")
+        self.amplitude_unit_button.setToolTip(
+            "Toggle calibrated Vpp and restored FPGA amplitude counts"
+        )
+        self.amplitude_unit_button.clicked.connect(self.toggle_amplitude_unit)
         self.position_reset_view_button()
 
         # copied from https://github.com/pyqtgraph/pyqtgraph/blob/master/pyqtgraph/graphicsItems/PlotItem/PlotItem.py#L133 # noqa: E501
@@ -112,9 +126,12 @@ class PlotWidget(pg.PlotWidget):
         # user may zoom only as far out as there is still data
         # https://stackoverflow.com/questions/18868530/pyqtgraph-limit-zoom-to-upper-lower-bound-of-axes
 
-        self.getViewBox().setLimits(xMin=0, xMax=2048, yMin=-1, yMax=1)
+        self.getViewBox().setLimits(
+            xMin=0, xMax=DEFAULT_FRAME_DURATION_S, yMin=-1, yMax=1
+        )
 
-        # Amplitude A/B use a dedicated fixed 0..2 Vpp axis so the normalized
+        self.amplitude_display_counts = False
+        # Amplitude A/B use a dedicated calibrated-Vpp/counts axis so the normalized
         # error signal can retain its independent -1..1 scale on the left axis.
         self.amplitudeViewBox = pg.ViewBox()
         self.plotItem.showAxis("right")
@@ -122,8 +139,8 @@ class PlotWidget(pg.PlotWidget):
         self.plotItem.getAxis("right").linkToView(self.amplitudeViewBox)
         self.plotItem.getAxis("right").setLabel("Amplitude", units="Vpp")
         self.amplitudeViewBox.setXLink(self.plotItem.vb)
-        self.amplitudeViewBox.setLimits(xMin=0, xMax=2048, yMin=0, yMax=2)
-        self.amplitudeViewBox.setYRange(0, 2, padding=0)
+        self.amplitudeViewBox.setLimits(xMin=0, xMax=DEFAULT_FRAME_DURATION_S, yMin=0)
+        self.amplitudeViewBox.enableAutoRange(axis=pg.ViewBox.YAxis, enable=True)
         self.amplitudeViewBox.setMouseEnabled(y=False)
         self.plotItem.vb.sigResized.connect(self._update_amplitude_view_geometry)
         self._update_amplitude_view_geometry()
@@ -133,32 +150,28 @@ class PlotWidget(pg.PlotWidget):
         # OpenGL is enabled in the beginning of this file.
         # NOTE: OpenGL has a bug that causes the plot to be way too small. Therefore,
         # self.resize() is called below.
-        self.crosshair = pg.InfiniteLine(pos=N_POINTS / 2, pen=pg.mkPen("w", width=1))
+        self.crosshair = pg.InfiniteLine(
+            pos=DEFAULT_FRAME_DURATION_S / 2, pen=pg.mkPen("w", width=1)
+        )
         self.addItem(self.crosshair)
 
         self.zeroLine = pg.PlotCurveItem(pen=pg.mkPen("w", width=1))
         self.addItem(self.zeroLine)
-        self.errorSignal1 = pg.PlotCurveItem()
-        self.addItem(self.errorSignal1)
-        self.errorSignal2 = pg.PlotCurveItem()
-        self.addItem(self.errorSignal2)
-        self.combinedErrorSignal = pg.PlotCurveItem()
-        self.addItem(self.combinedErrorSignal)
-        self.monitorSignal = pg.PlotCurveItem()
-        self.addItem(self.monitorSignal)
+        self.errorSignal = pg.PlotCurveItem()
+        self.addItem(self.errorSignal)
         self.amplitudeSignalA = pg.PlotCurveItem()
         self.amplitudeViewBox.addItem(self.amplitudeSignalA)
         self.amplitudeSignalB = pg.PlotCurveItem()
         self.amplitudeViewBox.addItem(self.amplitudeSignalB)
 
-        self.zeroLine.setData([0, N_POINTS - 1], [0, 0])
-        self.errorSignal1.setData([0, N_POINTS - 1], [1, 1])
-        self.errorSignal1.setData([0, N_POINTS - 1], [1, 1])
-        self.combinedErrorSignal.setData([0, N_POINTS - 1], [1, 1])
+        self.zeroLine.setData([0, DEFAULT_FRAME_DURATION_S], [0, 0])
+        self.errorSignal.setData([0, DEFAULT_FRAME_DURATION_S], [0, 0])
 
         self.connection = None
         self.parameters = None
         self.last_plot_data = None
+        self._recent_display_frames = deque(maxlen=SCOPE_FRAME_EXPORT_COUNT)
+        self._last_cached_frame_identity = None
         self.plot_max = 0
         self.plot_min = np.inf
 
@@ -176,11 +189,7 @@ class PlotWidget(pg.PlotWidget):
         self._render_timer.timeout.connect(self.render_latest_plot_frame)
         self._render_timer.start()
 
-
         self._should_reposition_reset_view_button = False
-        self.error_signal_history = deque(maxlen=N_POINTS)
-        self.amplitude_a_history = deque(maxlen=N_POINTS)
-        self.amplitude_b_history = deque(maxlen=N_POINTS)
 
     def on_connection_established(self):
         self.parameters = self.app.parameters
@@ -194,14 +203,11 @@ class PlotWidget(pg.PlotWidget):
         self.app.settings.plot_line_opacity.add_callback(self.on_plot_settings_changed)
 
         self.app.add_decoded_to_plot_callback(self.on_new_plot_data_received)
-        self.parameters.automatic_mode.add_callback(self.on_automatic_mode_changed)
 
         self._configure_simple_view()
 
     def _configure_simple_view(self) -> None:
-        self.errorSignal1.setVisible(False)
-        self.errorSignal2.setVisible(False)
-        self.monitorSignal.setVisible(False)
+        self.errorSignal.setVisible(False)
         self.amplitudeSignalA.setVisible(False)
         self.amplitudeSignalB.setVisible(False)
 
@@ -215,15 +221,11 @@ class PlotWidget(pg.PlotWidget):
         # caught here
         self.keyPressed.emit(event.key())
 
-
     def on_plot_settings_changed(self, *args):
         pen_width = self.app.settings.plot_line_width.value
 
         for curve, color in {
-            self.errorSignal1: Color.ERROR1,
-            self.errorSignal2: Color.ERROR2,
-            self.combinedErrorSignal: Color.ERROR_COMBINED,
-            self.monitorSignal: Color.MONITOR,
+            self.errorSignal: Color.ERROR_COMBINED,
             self.amplitudeSignalA: Color.ERROR1,
             self.amplitudeSignalB: Color.ERROR2,
         }.items():
@@ -232,11 +234,15 @@ class PlotWidget(pg.PlotWidget):
             style = QtCore.Qt.SolidLine
             curve.setPen(pg.mkPen((r, g, b, a), width=pen_width, style=style))
 
-    def on_lock_changed(self, *args) -> None:
-        self.setLabel("bottom", "sample", units="")
+    def toggle_amplitude_unit(self, checked):
+        self.amplitude_display_counts = bool(checked)
+        unit = "counts" if self.amplitude_display_counts else "Vpp"
+        self.amplitude_unit_button.setText(f"Amplitude: {unit}")
+        self.plotItem.getAxis("right").setLabel("Amplitude", units=unit)
+        self._has_new_plot_frame = self._latest_to_plot is not None
 
-    def on_automatic_mode_changed(self, *args) -> None:
-        return
+    def on_lock_changed(self, *args) -> None:
+        self.setLabel("bottom", "Time", units="s")
 
     def on_new_plot_data_received(self, to_plot):
         # Keep only the newest frame. This prevents the GUI from spending time
@@ -271,146 +277,92 @@ class PlotWidget(pg.PlotWidget):
         if self.parameters.pause_acquisition.value:
             return
 
-        if to_plot is not None:
-            if not isinstance(to_plot, dict):
-                return
+        if to_plot is None:
+            return
+        try:
+            frame = prepare_scope_display_frame(to_plot)
+        except (TypeError, ValueError):
+            logger.exception("Ignoring invalid Scope display frame")
+            return
 
-            if to_plot is None:
-                return
+        time_s = frame["time_s"]
+        error_signal = frame["error_signal"]
+        amplitude_signal_a = frame["amplitude_signal_a"]
+        amplitude_signal_b = frame["amplitude_signal_b"]
+        frame_end_s = float(time_s[-1])
 
-            if not check_plot_data(to_plot):
-                return
-            error_signal = to_plot.get("error_signal")
-            error_signal_quadrature = to_plot.get("error_signal_quadrature")
-            error_signal_2 = to_plot.get("error_signal_2")
-            error_signal_2_quadrature = to_plot.get("error_signal_2_quadrature")
-            amplitude_signal_a = to_plot.get("amplitude_signal_a")
-            amplitude_signal_b = to_plot.get("amplitude_signal_b")
-            monitor_signal = to_plot.get("monitor_signal")
+        self.getViewBox().setLimits(xMin=0, xMax=frame_end_s)
+        self.amplitudeViewBox.setLimits(xMin=0, xMax=frame_end_s, yMin=0)
+        self.zeroLine.setData([0, frame_end_s], [0, 0])
+        self.crosshair.setValue(frame_end_s / 2)
 
-            def _as_series(signal):
-                if signal is None:
-                    return None
-                if isinstance(signal, np.ndarray):
-                    return signal
-                if isinstance(signal, (list, tuple)):
-                    return np.array(signal)
-                return None
+        self.errorSignal.setVisible(self.app.settings.show_error_signal.value)
+        if self.app.settings.show_error_signal.value:
+            self.errorSignal.setData(time_s, error_signal)
 
-            def _series_or_history(signal, history):
-                series = _as_series(signal)
-                if series is not None and series.size > 1:
-                    history.clear()
-                    return series
-                if signal is None:
-                    return None
-                if isinstance(signal, np.ndarray):
-                    history.append(float(np.mean(signal)))
-                elif isinstance(signal, (list, tuple)):
-                    history.append(float(np.mean(signal)))
-                else:
-                    history.append(float(signal))
-                return np.array(history)
+        amplitude_a_display = (
+            amplitude_signal_a
+            if self.amplitude_display_counts
+            else adc_restored_series_to_calibrated_vpp(amplitude_signal_a, "A")
+        )
+        self.amplitudeSignalA.setVisible(self.app.settings.show_amplitude_a.value)
+        if self.app.settings.show_amplitude_a.value:
+            self.amplitudeSignalA.setData(time_s, amplitude_a_display)
 
-            if isinstance(error_signal, np.ndarray) and error_signal.size > 1:
-                error_series = error_signal
-                self.error_signal_history.clear()
-            else:
-                if error_signal is None:
-                    return
-                self.error_signal_history.append(float(np.mean(error_signal)))
-                error_series = np.array(self.error_signal_history)
-            self.last_plot_data = [error_series]
+        amplitude_b_display = (
+            amplitude_signal_b
+            if self.amplitude_display_counts
+            else adc_restored_series_to_calibrated_vpp(amplitude_signal_b, "B")
+        )
+        self.amplitudeSignalB.setVisible(self.app.settings.show_amplitude_b.value)
+        if self.app.settings.show_amplitude_b.value:
+            self.amplitudeSignalB.setData(time_s, amplitude_b_display)
 
-            self.combinedErrorSignal.setVisible(True)
-            self.combinedErrorSignal.setData(
-                list(range(len(error_series))),
-                error_series / ERROR_SIGNAL_COUNTS_PER_UNIT,
+        self.last_plot_data = {
+            "time_s": time_s,
+            "error_signal": error_signal,
+            "amplitude_signal_a": amplitude_a_display,
+            "amplitude_signal_b": amplitude_b_display,
+            "frame_metadata": frame["metadata"],
+        }
+        self._cache_displayed_scope_frame(
+            time_s,
+            error_signal,
+            amplitude_signal_a,
+            amplitude_signal_b,
+            frame["metadata"],
+        )
+
+    def _cache_displayed_scope_frame(
+        self,
+        time_s,
+        error_signal,
+        amplitude_signal_a,
+        amplitude_signal_b,
+        metadata,
+    ) -> None:
+        identity = (metadata.get("sequence"), metadata.get("timestamp_utc"))
+        if identity == self._last_cached_frame_identity:
+            return
+        self._last_cached_frame_identity = identity
+        self._recent_display_frames.append(
+            copy_scope_frame_for_export(
+                {
+                    "time_s": time_s,
+                    "error_signal": error_signal,
+                    "amplitude_signal_a": amplitude_signal_a,
+                    "amplitude_signal_b": amplitude_signal_b,
+                    "frame_metadata": metadata,
+                }
             )
+        )
 
-            error_quadrature_series = _as_series(error_signal_quadrature)
-            if error_quadrature_series is not None and error_quadrature_series.size > 1:
-                self.errorSignal1.setVisible(True)
-                self.errorSignal1.setData(
-                    list(range(len(error_quadrature_series))),
-                    error_quadrature_series / V,
-                )
-                self.last_plot_data.append(error_quadrature_series)
-            else:
-                self.errorSignal1.setVisible(False)
+    def get_recent_display_frames(self) -> list[dict]:
+        """Return independent copies, ordered from oldest to newest."""
 
-            error2_series = _as_series(error_signal_2)
-            error2_quadrature_series = _as_series(error_signal_2_quadrature)
-            secondary_series = None
-            if error2_series is not None and error2_series.size > 1:
-                secondary_series = error2_series
-            elif (
-                error2_quadrature_series is not None
-                and error2_quadrature_series.size > 1
-            ):
-                secondary_series = error2_quadrature_series
-
-            if secondary_series is not None:
-                self.errorSignal2.setVisible(True)
-                self.errorSignal2.setData(
-                    list(range(len(secondary_series))), secondary_series / V
-                )
-                self.last_plot_data.append(secondary_series)
-            else:
-                self.errorSignal2.setVisible(False)
-            amplitude_a_series = _series_or_history(
-                amplitude_signal_a, self.amplitude_a_history
-            )
-            if (
-                    self.app.settings.show_channel_a.value
-                    and amplitude_a_series is not None
-                    and amplitude_a_series.size > 1
-            ):
-                amplitude_a_vpp = amplitude_a_series / AMPLITUDE_COUNTS_PER_VOLT
-                amplitude_a_vpp = np.where(
-                    amplitude_a_vpp < AMPLITUDE_DISPLAY_FLOOR_VOLTS,
-                    0.0,
-                    amplitude_a_vpp,
-                )
-                self.amplitudeSignalA.setVisible(True)
-                self.amplitudeSignalA.setData(
-                    list(range(len(amplitude_a_vpp))), amplitude_a_vpp
-                )
-                self.last_plot_data.append(amplitude_a_vpp)
-            else:
-                self.amplitudeSignalA.setVisible(False)
-
-            amplitude_b_series = _series_or_history(
-                amplitude_signal_b, self.amplitude_b_history
-            )
-            if (
-                    self.app.settings.show_channel_b.value
-                    and amplitude_b_series is not None
-                    and amplitude_b_series.size > 1
-            ):
-                amplitude_b_vpp = amplitude_b_series / AMPLITUDE_COUNTS_PER_VOLT
-                amplitude_b_vpp = np.where(
-                    amplitude_b_vpp < AMPLITUDE_DISPLAY_FLOOR_VOLTS,
-                    0.0,
-                    amplitude_b_vpp,
-                )
-                self.amplitudeSignalB.setVisible(True)
-                self.amplitudeSignalB.setData(
-                    list(range(len(amplitude_b_vpp))), amplitude_b_vpp
-                )
-                self.last_plot_data.append(amplitude_b_vpp)
-            else:
-                self.amplitudeSignalB.setVisible(False)
-
-            monitor_series = _as_series(monitor_signal)
-            if monitor_series is not None and monitor_series.size > 1:
-                self.monitorSignal.setVisible(True)
-                self.monitorSignal.setData(
-                    list(range(len(monitor_series))), monitor_series / V
-                )
-                self.last_plot_data.append(monitor_series)
-            else:
-                self.monitorSignal.setVisible(False)
+        return [
+            copy_scope_frame_for_export(frame) for frame in self._recent_display_frames
+        ]
 
     # called when widget is resized
     def _update_amplitude_view_geometry(self):
@@ -425,6 +377,10 @@ class PlotWidget(pg.PlotWidget):
             25,
         )
         self.reset_view_button.move(pos)
+        self.amplitude_unit_button.adjustSize()
+        self.amplitude_unit_button.move(
+            pos.x() - self.amplitude_unit_button.width() - 10, pos.y()
+        )
 
     def check_whether_to_show_reset_view_button(self):
         # copied from https://github.com/pyqtgraph/pyqtgraph/blob/master/pyqtgraph/graphicsItems/PlotItem/PlotItem.py#L1195 # noqa: E501
@@ -442,11 +398,3 @@ class PlotWidget(pg.PlotWidget):
 
         # we don't do it directly here because this causes problems for some reason
         self._should_reposition_reset_view_button = True
-
-
-def scale_history_times(arr: np.ndarray, timescale: int) -> np.ndarray:
-    if arr:
-        arr = np.array(arr)
-        arr -= arr[0]
-        arr *= 1 / timescale * N_POINTS
-    return arr

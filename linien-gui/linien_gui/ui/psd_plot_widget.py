@@ -17,7 +17,6 @@
 
 import numpy as np
 import pyqtgraph as pg
-from linien_gui.ui.plot_widget import V
 from linien_gui.utils import get_linien_app_instance
 
 
@@ -88,7 +87,10 @@ class PSDPlotWidget(pg.PlotWidget):
         self.curves = {}
 
         self.setLogMode(x=True, y=True)
-        self.setLabel("left", "PSD", units="V / Sqrt[Hz]")
+        # Stage 5 restores raw Q10 samples to decimal error units before
+        # calculating the PSD, so the legacy ADC scale V=8192 no longer
+        # applies here.
+        self.setLabel("left", "PSD", units="Error / Sqrt[Hz]")
         self.setLabel("bottom", "Frequency", units="Hz")
         self.getAxis("left").enableAutoSIPrefix(False)
         self.getAxis("bottom").enableAutoSIPrefix(False)
@@ -141,7 +143,7 @@ class PSDPlotWidget(pg.PlotWidget):
             highest_plotted_frequency = f[-1]
             highest_plotted_frequency_psd = psd[-1]
 
-            curve.setData(np.log10(f), np.log10(psd / V))
+            curve.setData(np.log10(f), np.log10(psd))
             r, g, b = color
             curve.setPen(pg.mkPen((r, g, b, 200)))
 
