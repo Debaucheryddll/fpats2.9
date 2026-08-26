@@ -38,6 +38,8 @@ class GeneralPanel(QtWidgets.QWidget):
     channelMixingSlider: QtWidgets.QSlider
     amplitudeGainASpinBox: QtWidgets.QDoubleSpinBox
     amplitudeGainBSpinBox: QtWidgets.QDoubleSpinBox
+    mainPulseThresholdSpinBox: QtWidgets.QSpinBox
+    mainPulseWindowUsSpinBox: QtWidgets.QDoubleSpinBox
     output_ports_group: QtWidgets.QGroupBox
     controlChannelComboBox: QtWidgets.QComboBox
     sweepChannelComboBox: QtWidgets.QComboBox
@@ -60,11 +62,19 @@ class GeneralPanel(QtWidgets.QWidget):
         self.channelMixingSlider.valueChanged.connect(self.on_channel_mixing_changed)
         self.amplitudeGainASpinBox.setKeyboardTracking(False)
         self.amplitudeGainBSpinBox.setKeyboardTracking(False)
+        self.mainPulseThresholdSpinBox.setKeyboardTracking(False)
+        self.mainPulseWindowUsSpinBox.setKeyboardTracking(False)
         self.amplitudeGainASpinBox.valueChanged.connect(
             self.on_amplitude_gain_a_changed
         )
         self.amplitudeGainBSpinBox.valueChanged.connect(
             self.on_amplitude_gain_b_changed
+        )
+        self.mainPulseThresholdSpinBox.valueChanged.connect(
+            self.on_main_pulse_threshold_changed
+        )
+        self.mainPulseWindowUsSpinBox.valueChanged.connect(
+            self.on_main_pulse_window_us_changed
         )
         self.pidOnlyModeCheckBox.stateChanged.connect(self.on_pid_only_mode_changed)
         self.dualChannelCheckBox.stateChanged.connect(self.on_dual_channel_changed)
@@ -131,6 +141,14 @@ class GeneralPanel(QtWidgets.QWidget):
             self.parameters.amplitude_gain_b,
             self.amplitudeGainBSpinBox,
         )
+        param2ui(
+            self.parameters.main_pulse_threshold,
+            self.mainPulseThresholdSpinBox,
+        )
+        param2ui(
+            self.parameters.main_pulse_window_us,
+            self.mainPulseWindowUsSpinBox,
+        )
         # this is required to update the descriptive labels in the beginning
         self.on_channel_mixing_changed()
 
@@ -189,6 +207,14 @@ class GeneralPanel(QtWidgets.QWidget):
 
     def on_amplitude_gain_b_changed(self, value):
         self.parameters.amplitude_gain_b.value = float(value)
+        self.control.write_registers()
+
+    def on_main_pulse_threshold_changed(self, value):
+        self.parameters.main_pulse_threshold.value = int(value)
+        self.control.write_registers()
+
+    def on_main_pulse_window_us_changed(self, value):
+        self.parameters.main_pulse_window_us.value = float(value)
         self.control.write_registers()
 
     def on_pid_only_mode_changed(self):

@@ -63,8 +63,15 @@ class ScanTrackingController(Module, AutoCSR):
         current_output_time = Signal((width, True), reset=0)  # 内部当前输出时间寄存器
         sweep_direction = Signal(reset=1)  # 扫描方向，1=向上，0=向下
 
-        sweep_center = Signal((width, True))   # 扫描中心（组合逻辑）
-        sweep_span = Signal((width, True))     # 扫描范围（组合逻辑，有符号）
+        # Pipeline the scan geometry.  The previous implementation let the
+        # uncertainty CSR pass through a multiply-by-three, bound arithmetic,
+        # comparisons and the current-output mux in one 8 ns cycle.
+        sweep_center_next = Signal((width, True))
+        sweep_span_next = Signal((width, True))
+        sweep_center = Signal((width, True))
+        sweep_span = Signal((width, True))
+        sweep_upper = Signal((width, True))
+        sweep_lower = Signal((width, True))
 
         # 常量转换
         FULL_RANGE_FS = int(full_range_ns * 1e6)
@@ -82,8 +89,8 @@ class ScanTrackingController(Module, AutoCSR):
         # --- FSM 状态 0: 全局搜索 (BROAD_SEARCH) ---
         fsm.act("BROAD_SEARCH",
                 self.fsm_state.eq(0),
-                sweep_center.eq(0),
-                sweep_span.eq(FULL_RANGE_FS // 2),
+                sweep_center_next.eq(0),
+                sweep_span_next.eq(FULL_RANGE_FS // 2),
                 If(self.power_level > self.power_threshold_acquire,
                    NextState("NARROW_SEARCH")
                    )
@@ -92,8 +99,8 @@ class ScanTrackingController(Module, AutoCSR):
         # --- FSM 状态 1: 精细搜索 (NARROW_SEARCH) ---
         fsm.act("NARROW_SEARCH",
                 self.fsm_state.eq(1),
-                sweep_center.eq(self.kalman_est_time),
-                sweep_span.eq(self.kalman_est_uncertainty * 3),
+                sweep_center_next.eq(self.kalman_est_time),
+                sweep_span_next.eq(self.kalman_est_uncertainty * 3),
                 If((self.kalman_est_uncertainty < LOCK_UNCERTAINTY_FS) &
                    (self.power_level > self.power_threshold_acquire),  # 同时满足不确定性和功率条件才锁定
                    NextState("LOCKED")
@@ -105,8 +112,8 @@ class ScanTrackingController(Module, AutoCSR):
         # --- FSM 状态 2: 锁定 (LOCKED) ---
         fsm.act("LOCKED",
                 self.fsm_state.eq(2),
-                sweep_center.eq(0),
-                sweep_span.eq(0),
+                sweep_center_next.eq(0),
+                sweep_span_next.eq(0),
                 # If(self.power_level <= self.power_threshold_acquire,
                 #    NextState("BROAD_SEARCH")
                 #    ).Elif(self.kalman_est_uncertainty >= LOCK_UNCERTAINTY_FS,
@@ -116,17 +123,25 @@ class ScanTrackingController(Module, AutoCSR):
 
         # 三角波斜坡发生器逻辑（同步逻辑）
         self.sync += [
+            # Stage 1: register the selected center/span.  Stage 2: calculate
+            # and register both bounds.  Scan dynamics are many orders of
+            # magnitude slower than these two additional FPGA clocks.
+            sweep_center.eq(sweep_center_next),
+            sweep_span.eq(sweep_span_next),
+            sweep_upper.eq(sweep_center + sweep_span),
+            sweep_lower.eq(sweep_center - sweep_span),
+
             If((fsm.ongoing("BROAD_SEARCH")) | (fsm.ongoing("NARROW_SEARCH")),
                If(sweep_direction == 1,
                   current_output_time.eq(current_output_time + step_per_cycle),
-                  If(current_output_time >= (sweep_center + sweep_span) - step_per_cycle,
-                     current_output_time.eq(sweep_center + sweep_span),
+                  If(current_output_time >= sweep_upper - step_per_cycle,
+                     current_output_time.eq(sweep_upper),
                      sweep_direction.eq(0)
                      )
                   ).Else(
                    current_output_time.eq(current_output_time - step_per_cycle),
-                   If(current_output_time <= (sweep_center - sweep_span) + step_per_cycle,
-                      current_output_time.eq(sweep_center - sweep_span),
+                   If(current_output_time <= sweep_lower + step_per_cycle,
+                      current_output_time.eq(sweep_lower),
                       sweep_direction.eq(1)
                       )
                )

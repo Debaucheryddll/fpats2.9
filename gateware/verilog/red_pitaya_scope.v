@@ -53,11 +53,11 @@
 
 module red_pitaya_scope
 (
-   // ADC
-   input      [ 14-1: 0] adc_a_i         ,  //!< ADC data CHA
-   input      [ 14-1: 0] adc_b_i         ,  //!< ADC data CHB
-   input      [ 14-1: 0] adc_a_q_i       ,  //!< Quadrature of ADC CHA
-   input      [ 14-1: 0] adc_b_q_i       ,  //!< Quadrature of ADC CHA
+   // Semantic four-channel capture input
+   input             [ 14-1: 0] amplitude_a_i       ,
+   input             [ 14-1: 0] amplitude_b_i       ,
+   input signed      [ 14-1: 0] error_signal_q10_i  ,
+   input signed      [ 14-1: 0] auxiliary_signal_i  ,
 
    input                 adc_clk_i       ,  //!< ADC clock
    input                 adc_rstn_i      ,  //!< ADC reset - active low
@@ -80,7 +80,12 @@ module red_pitaya_scope
 
    output reg   [ 14-1: 0] written_data,
    output reg   [ 14-1: 0] scope_position,
-   output reg              scope_writing_now
+   output reg              scope_writing_now,
+
+   // Continuous decimated stream.  One valid pulse represents one complete
+   // four-lane semantic sample and is independent of BRAM arm/trigger state.
+   output                  continuous_sample_valid_o,
+   output       [ 64-1: 0] continuous_sample_data_o
 );
 
 
@@ -99,12 +104,12 @@ reg             adc_rst_do   ;
 //---------------------------------------------------------------------------------
 //  Input filtering
 
-wire [ 14-1: 0] adc_a_filt_in  ;
-wire [ 14-1: 0] adc_a_filt_out ;
-wire [ 14-1: 0] adc_b_filt_in  ;
-wire [ 14-1: 0] adc_b_filt_out ;
-wire [ 14-1: 0] adc_a_q_filt_out ;
-wire [ 14-1: 0] adc_b_q_filt_out ;
+wire        [ 14-1: 0] amplitude_a_filt_in       ;
+wire        [ 14-1: 0] amplitude_a_filt_out      ;
+wire        [ 14-1: 0] amplitude_b_filt_in       ;
+wire        [ 14-1: 0] amplitude_b_filt_out      ;
+wire signed [ 14-1: 0] error_signal_q10_filt_out ;
+wire signed [ 14-1: 0] auxiliary_signal_filt_out ;
 reg  [ 18-1: 0] set_a_filt_aa  ;
 reg  [ 25-1: 0] set_a_filt_bb  ;
 reg  [ 25-1: 0] set_a_filt_kk  ;
@@ -115,95 +120,124 @@ reg  [ 25-1: 0] set_b_filt_kk  ;
 reg  [ 25-1: 0] set_b_filt_pp  ;
 
 
-assign adc_a_filt_in = adc_a_i ;
-assign adc_b_filt_in = adc_b_i ;
+assign amplitude_a_filt_in = amplitude_a_i ;
+assign amplitude_b_filt_in = amplitude_b_i ;
 // this replaces the filtering of the original FPGA image by a simple assignment
-assign adc_a_filt_out = adc_a_filt_in ;
-assign adc_b_filt_out = adc_b_filt_in ;
-assign adc_a_q_filt_out = adc_a_q_i ;
-assign adc_b_q_filt_out = adc_b_q_i ;
+assign amplitude_a_filt_out = amplitude_a_filt_in ;
+assign amplitude_b_filt_out = amplitude_b_filt_in ;
+assign error_signal_q10_filt_out = error_signal_q10_i ;
+assign auxiliary_signal_filt_out = auxiliary_signal_i ;
 
 
 //---------------------------------------------------------------------------------
 //  Decimate input data
 
-reg  [ 14-1: 0] adc_a_dat     ;
-reg  [ 14-1: 0] adc_b_dat     ;
-reg  [ 14-1: 0] adc_a_q_dat     ;
-reg  [ 14-1: 0] adc_b_q_dat     ;
-reg  [ 48-1: 0] adc_a_sum     ;
-reg  [ 48-1: 0] adc_b_sum     ;
-reg  [ 48-1: 0] adc_a_q_sum     ;
-reg  [ 48-1: 0] adc_b_q_sum     ;
+reg        [ 14-1: 0] amplitude_a_dat       ;
+reg        [ 14-1: 0] amplitude_b_dat       ;
+reg        [ 14-1: 0] error_signal_q10_dat  ;
+reg        [ 14-1: 0] auxiliary_signal_dat  ;
+reg        [ 48-1: 0] amplitude_a_sum       ;
+reg        [ 48-1: 0] amplitude_b_sum       ;
+reg signed [ 48-1: 0] error_signal_q10_sum  ;
+reg signed [ 48-1: 0] auxiliary_signal_sum  ;
 reg  [ 32-1: 0] set_dec       ;
 reg  [ 32-1: 0] adc_dec_cnt   ;
 reg             set_avg_en    ;
 reg             adc_dv        ;
 
+assign continuous_sample_valid_o = adc_dv;
+assign continuous_sample_data_o = {
+   2'b0, auxiliary_signal_dat,
+   2'b0, error_signal_q10_dat,
+   2'b0, amplitude_b_dat,
+   2'b0, amplitude_a_dat
+};
+
+// Select the same 14 quotient bits as the legacy per-channel case statement.
+// The selected bit range represents division by a power-of-two decimation.
+function [14-1:0] averaged_sample;
+   input [48-1:0] sum;
+   input [32-1:0] decimation;
+   begin
+      case (decimation)
+         32'h1        : averaged_sample = sum[13+0 : 0] ;
+         32'h2        : averaged_sample = sum[13+1 : 1] ;
+         32'h4        : averaged_sample = sum[13+2 : 2] ;
+         32'h8        : averaged_sample = sum[13+3 : 3] ;
+         32'h10       : averaged_sample = sum[13+4 : 4] ;
+         32'h20       : averaged_sample = sum[13+5 : 5] ;
+         32'h40       : averaged_sample = sum[13+6 : 6] ;
+         32'h80       : averaged_sample = sum[13+7 : 7] ;
+         32'h100      : averaged_sample = sum[13+8 : 8] ;
+         32'h200      : averaged_sample = sum[13+9 : 9] ;
+         32'h400      : averaged_sample = sum[13+10:10] ;
+         32'h800      : averaged_sample = sum[13+11:11] ;
+         32'h1000     : averaged_sample = sum[13+12:12] ;
+         32'h2000     : averaged_sample = sum[13+13:13] ;
+         32'h4000     : averaged_sample = sum[13+14:14] ;
+         32'h8000     : averaged_sample = sum[13+15:15] ;
+         32'h10000    : averaged_sample = sum[13+16:16] ;
+         32'h20000    : averaged_sample = sum[13+17:17] ;
+         32'h40000    : averaged_sample = sum[13+18:18] ;
+         32'h80000    : averaged_sample = sum[13+19:19] ;
+         32'h100000   : averaged_sample = sum[13+20:20] ;
+         32'h200000   : averaged_sample = sum[13+21:21] ;
+         32'h400000   : averaged_sample = sum[13+22:22] ;
+         32'h800000   : averaged_sample = sum[13+23:23] ;
+         32'h1000000  : averaged_sample = sum[13+24:24] ;
+         32'h2000000  : averaged_sample = sum[13+25:25] ;
+         32'h4000000  : averaged_sample = sum[13+26:26] ;
+         32'h8000000  : averaged_sample = sum[13+27:27] ;
+         32'h10000000 : averaged_sample = sum[13+28:28] ;
+         32'h20000000 : averaged_sample = sum[13+29:29] ;
+         32'h40000000 : averaged_sample = sum[13+30:30] ;
+         32'h80000000 : averaged_sample = sum[13+31:31] ;
+         default      : averaged_sample = sum[13:0] ;
+      endcase
+   end
+endfunction
+
 always @(posedge adc_clk_i) begin
    if (adc_rstn_i == 1'b0) begin
-      adc_a_sum   <= 48'h0 ;
-      adc_b_sum   <= 48'h0 ;
-      adc_a_q_sum   <= 48'h0 ;
-      adc_b_q_sum   <= 48'h0 ;
+      amplitude_a_sum      <= 48'h0 ;
+      amplitude_b_sum      <= 48'h0 ;
+      error_signal_q10_sum <= 48'sh0 ;
+      auxiliary_signal_sum <= 48'sh0 ;
       adc_dec_cnt <= 32'h0 ;
       adc_dv      <=  1'b0 ;
    end
    else begin
       if ((adc_dec_cnt >= set_dec) || adc_arm_do) begin // start again or arm
          adc_dec_cnt <= 32'h1                   ;
-         adc_a_sum   <= $signed(adc_a_filt_out) ;
-         adc_b_sum   <= $signed(adc_b_filt_out) ;
-         adc_a_q_sum   <= $signed(adc_a_q_filt_out) ;
-         adc_b_q_sum   <= $signed(adc_b_q_filt_out) ;
+         amplitude_a_sum      <= amplitude_a_filt_out ;
+         amplitude_b_sum      <= amplitude_b_filt_out ;
+         error_signal_q10_sum <= $signed(error_signal_q10_filt_out) ;
+         auxiliary_signal_sum <= $signed(auxiliary_signal_filt_out) ;
       end
       else begin
          adc_dec_cnt <= adc_dec_cnt + 32'h1 ;
-         adc_a_sum   <= $signed(adc_a_sum) + $signed(adc_a_filt_out) ;
-         adc_b_sum   <= $signed(adc_b_sum) + $signed(adc_b_filt_out) ;
-         adc_a_q_sum   <= $signed(adc_a_q_sum) + $signed(adc_a_q_filt_out) ;
-         adc_b_q_sum   <= $signed(adc_b_q_sum) + $signed(adc_b_q_filt_out) ;
+         amplitude_a_sum      <= amplitude_a_sum + amplitude_a_filt_out ;
+         amplitude_b_sum      <= amplitude_b_sum + amplitude_b_filt_out ;
+         error_signal_q10_sum <= error_signal_q10_sum
+                                 + $signed(error_signal_q10_filt_out) ;
+         auxiliary_signal_sum <= auxiliary_signal_sum
+                                 + $signed(auxiliary_signal_filt_out) ;
       end
 
       adc_dv <= (adc_dec_cnt >= set_dec) ;
 
-      case (set_dec & {32{set_avg_en}})
-         32'h0     : begin adc_a_dat <= adc_a_filt_out;            adc_b_dat <= adc_b_filt_out;             adc_a_q_dat <= adc_a_q_filt_out;              adc_b_q_dat <= adc_b_q_filt_out;                  end
-         32'h1     : begin adc_a_dat <= adc_a_sum[15+0 :  0];      adc_b_dat <= adc_b_sum[15+0 :  0];       adc_a_q_dat <= adc_a_q_sum[15+0 :  0];        adc_b_q_dat <= adc_b_q_sum[15+0 :  0];            end
-         32'h2     : begin adc_a_dat <= adc_a_sum[15+1 :  1];      adc_b_dat <= adc_b_sum[15+1 :  1];       adc_a_q_dat <= adc_a_q_sum[15+1 :  1];        adc_b_q_dat <= adc_b_q_sum[15+1 :  1];            end
-         32'h4     : begin adc_a_dat <= adc_a_sum[15+2 :  2];      adc_b_dat <= adc_b_sum[15+2 :  2];       adc_a_q_dat <= adc_a_q_sum[15+2 :  2];        adc_b_q_dat <= adc_b_q_sum[15+2 :  2];            end
-         32'h8     : begin adc_a_dat <= adc_a_sum[15+3 :  3];      adc_b_dat <= adc_b_sum[15+3 :  3];       adc_a_q_dat <= adc_a_q_sum[15+3 :  3];        adc_b_q_dat <= adc_b_q_sum[15+3 :  3];            end
-         32'h10    : begin adc_a_dat <= adc_a_sum[15+4 :  4];      adc_b_dat <= adc_b_sum[15+4 :  4];       adc_a_q_dat <= adc_a_q_sum[15+4 :  4];        adc_b_q_dat <= adc_b_q_sum[15+4 :  4];            end
-         32'h20    : begin adc_a_dat <= adc_a_sum[15+5 :  5];      adc_b_dat <= adc_b_sum[15+5 :  5];       adc_a_q_dat <= adc_a_q_sum[15+5 :  5];        adc_b_q_dat <= adc_b_q_sum[15+5 :  5];            end
-         32'h40    : begin adc_a_dat <= adc_a_sum[15+6 :  6];      adc_b_dat <= adc_b_sum[15+6 :  6];       adc_a_q_dat <= adc_a_q_sum[15+6 :  6];        adc_b_q_dat <= adc_b_q_sum[15+6 :  6];            end
-         32'h80    : begin adc_a_dat <= adc_a_sum[15+7 :  7];      adc_b_dat <= adc_b_sum[15+7 :  7];       adc_a_q_dat <= adc_a_q_sum[15+7 :  7];        adc_b_q_dat <= adc_b_q_sum[15+7 :  7];            end
-         32'h100   : begin adc_a_dat <= adc_a_sum[15+8 :  8];      adc_b_dat <= adc_b_sum[15+8 :  8];       adc_a_q_dat <= adc_a_q_sum[15+8 :  8];        adc_b_q_dat <= adc_b_q_sum[15+8 :  8];            end
-         32'h200   : begin adc_a_dat <= adc_a_sum[15+9 :  9];      adc_b_dat <= adc_b_sum[15+9 :  9];       adc_a_q_dat <= adc_a_q_sum[15+9 :  9];        adc_b_q_dat <= adc_b_q_sum[15+9 :  9];            end
-         32'h400   : begin adc_a_dat <= adc_a_sum[15+10: 10];      adc_b_dat <= adc_b_sum[15+10: 10];       adc_a_q_dat <= adc_a_q_sum[15+10: 10];        adc_b_q_dat <= adc_b_q_sum[15+10: 10];            end
-         32'h800   : begin adc_a_dat <= adc_a_sum[15+11: 11];      adc_b_dat <= adc_b_sum[15+11: 11];       adc_a_q_dat <= adc_a_q_sum[15+11: 11];        adc_b_q_dat <= adc_b_q_sum[15+11: 11];            end
-         32'h1000  : begin adc_a_dat <= adc_a_sum[15+12: 12];      adc_b_dat <= adc_b_sum[15+12: 12];       adc_a_q_dat <= adc_a_q_sum[15+12: 12];        adc_b_q_dat <= adc_b_q_sum[15+12: 12];            end
-         32'h2000  : begin adc_a_dat <= adc_a_sum[15+13: 13];      adc_b_dat <= adc_b_sum[15+13: 13];       adc_a_q_dat <= adc_a_q_sum[15+13: 13];        adc_b_q_dat <= adc_b_q_sum[15+13: 13];            end
-         32'h4000  : begin adc_a_dat <= adc_a_sum[15+14: 14];      adc_b_dat <= adc_b_sum[15+14: 14];       adc_a_q_dat <= adc_a_q_sum[15+14: 14];        adc_b_q_dat <= adc_b_q_sum[15+14: 14];            end
-         32'h8000  : begin adc_a_dat <= adc_a_sum[15+15: 15];      adc_b_dat <= adc_b_sum[15+15: 15];       adc_a_q_dat <= adc_a_q_sum[15+15: 15];        adc_b_q_dat <= adc_b_q_sum[15+15: 15];            end
-         32'h10000 : begin adc_a_dat <= adc_a_sum[15+16: 16];      adc_b_dat <= adc_b_sum[15+16: 16];       adc_a_q_dat <= adc_a_q_sum[15+16: 16];        adc_b_q_dat <= adc_b_q_sum[15+16: 16];            end
-
-         32'h20000     : begin adc_a_dat <= adc_a_sum[15+17 :  17];      adc_b_dat <= adc_b_sum[15+17 :  17];       adc_a_q_dat <= adc_a_q_sum[15+17 :  17];        adc_b_q_dat <= adc_b_q_sum[15+17 :  17];            end
-         32'h40000     : begin adc_a_dat <= adc_a_sum[15+18 :  18];      adc_b_dat <= adc_b_sum[15+18 :  18];       adc_a_q_dat <= adc_a_q_sum[15+18 :  18];        adc_b_q_dat <= adc_b_q_sum[15+18 :  18];            end
-         32'h80000     : begin adc_a_dat <= adc_a_sum[15+19 :  19];      adc_b_dat <= adc_b_sum[15+19 :  19];       adc_a_q_dat <= adc_a_q_sum[15+19 :  19];        adc_b_q_dat <= adc_b_q_sum[15+19 :  19];            end
-         32'h100000    : begin adc_a_dat <= adc_a_sum[15+20 :  20];      adc_b_dat <= adc_b_sum[15+20 :  20];       adc_a_q_dat <= adc_a_q_sum[15+20 :  20];        adc_b_q_dat <= adc_b_q_sum[15+20 :  20];            end
-         32'h200000    : begin adc_a_dat <= adc_a_sum[15+21 :  21];      adc_b_dat <= adc_b_sum[15+21 :  21];       adc_a_q_dat <= adc_a_q_sum[15+21 :  21];        adc_b_q_dat <= adc_b_q_sum[15+21 :  21];            end
-         32'h400000    : begin adc_a_dat <= adc_a_sum[15+22 :  22];      adc_b_dat <= adc_b_sum[15+22 :  22];       adc_a_q_dat <= adc_a_q_sum[15+22 :  22];        adc_b_q_dat <= adc_b_q_sum[15+22 :  22];            end
-         32'h800000    : begin adc_a_dat <= adc_a_sum[15+23 :  23];      adc_b_dat <= adc_b_sum[15+23 :  23];       adc_a_q_dat <= adc_a_q_sum[15+23 :  23];        adc_b_q_dat <= adc_b_q_sum[15+23 :  23];            end
-         32'h1000000   : begin adc_a_dat <= adc_a_sum[15+24 :  24];      adc_b_dat <= adc_b_sum[15+24 :  24];       adc_a_q_dat <= adc_a_q_sum[15+24 :  24];        adc_b_q_dat <= adc_b_q_sum[15+24 :  24];            end
-         32'h2000000   : begin adc_a_dat <= adc_a_sum[15+25 :  25];      adc_b_dat <= adc_b_sum[15+25 :  25];       adc_a_q_dat <= adc_a_q_sum[15+25 :  25];        adc_b_q_dat <= adc_b_q_sum[15+25 :  25];            end
-         32'h4000000   : begin adc_a_dat <= adc_a_sum[15+26: 26];      adc_b_dat <= adc_b_sum[15+26: 26];       adc_a_q_dat <= adc_a_q_sum[15+26: 26];        adc_b_q_dat <= adc_b_q_sum[15+26: 26];            end
-         32'h8000000   : begin adc_a_dat <= adc_a_sum[15+27: 27];      adc_b_dat <= adc_b_sum[15+27: 27];       adc_a_q_dat <= adc_a_q_sum[15+27: 27];        adc_b_q_dat <= adc_b_q_sum[15+27: 27];            end
-         32'h10000000  : begin adc_a_dat <= adc_a_sum[15+28: 28];      adc_b_dat <= adc_b_sum[15+28: 28];       adc_a_q_dat <= adc_a_q_sum[15+28: 28];        adc_b_q_dat <= adc_b_q_sum[15+28: 28];            end
-         32'h20000000  : begin adc_a_dat <= adc_a_sum[15+29: 29];      adc_b_dat <= adc_b_sum[15+29: 29];       adc_a_q_dat <= adc_a_q_sum[15+29: 29];        adc_b_q_dat <= adc_b_q_sum[15+29: 29];            end
-         32'h40000000  : begin adc_a_dat <= adc_a_sum[15+30: 30];      adc_b_dat <= adc_b_sum[15+30: 30];       adc_a_q_dat <= adc_a_q_sum[15+30: 30];        adc_b_q_dat <= adc_b_q_sum[15+30: 30];            end
-         32'h80000000  : begin adc_a_dat <= adc_a_sum[15+31: 31];      adc_b_dat <= adc_b_sum[15+31: 31];       adc_a_q_dat <= adc_a_q_sum[15+31: 31];        adc_b_q_dat <= adc_b_q_sum[15+31: 31];            end
-         default   : begin adc_a_dat <= adc_a_sum[15+0 :  0];      adc_b_dat <= adc_b_sum[15+0 :  0];       adc_a_q_dat <= adc_a_q_sum[15+0 :  0];        adc_b_q_dat <= adc_b_q_sum[15+0 :  0];            end
-      endcase
+      if (!set_avg_en || (set_dec == 32'h0)) begin
+         amplitude_a_dat      <= amplitude_a_filt_out ;
+         amplitude_b_dat      <= amplitude_b_filt_out ;
+         error_signal_q10_dat <= error_signal_q10_filt_out ;
+         auxiliary_signal_dat <= auxiliary_signal_filt_out ;
+      end
+      else begin
+         amplitude_a_dat      <= averaged_sample(amplitude_a_sum, set_dec) ;
+         amplitude_b_dat      <= averaged_sample(amplitude_b_sum, set_dec) ;
+         error_signal_q10_dat <= averaged_sample(error_signal_q10_sum, set_dec) ;
+         auxiliary_signal_dat <= averaged_sample(auxiliary_signal_sum, set_dec) ;
+      end
 
    end
 end
@@ -216,25 +250,25 @@ end
 
 
 //---------------------------------------------------------------------------------
-//  ADC buffer RAM
+//  Four-channel capture buffer RAM
 
 localparam RSZ = 14 ;  // RAM size 2^RSZ
 
 
-reg   [  14-1: 0] adc_a_buf [0:(1<<RSZ)-1] ;
-reg   [  14-1: 0] adc_b_buf [0:(1<<RSZ)-1] ;
-reg   [  14-1: 0] adc_a_q_buf [0:(1<<RSZ)-1] ;
-reg   [  14-1: 0] adc_b_q_buf [0:(1<<RSZ)-1] ;
-reg   [  14-1: 0] adc_a_rd      ;
-reg   [  14-1: 0] adc_b_rd      ;
-reg   [  14-1: 0] adc_a_q_rd      ;
-reg   [  14-1: 0] adc_b_q_rd      ;
+reg   [  14-1: 0] amplitude_a_buf [0:(1<<RSZ)-1] ;
+reg   [  14-1: 0] amplitude_b_buf [0:(1<<RSZ)-1] ;
+reg   [  14-1: 0] error_signal_q10_buf [0:(1<<RSZ)-1] ;
+reg   [  14-1: 0] auxiliary_signal_buf [0:(1<<RSZ)-1] ;
+reg   [  14-1: 0] amplitude_a_rd      ;
+reg   [  14-1: 0] amplitude_b_rd      ;
+reg   [  14-1: 0] error_signal_q10_rd ;
+reg   [  14-1: 0] auxiliary_signal_rd ;
 reg   [ RSZ-1: 0] adc_wp        ;
 reg   [ RSZ-1: 0] adc_raddr     ;
-reg   [ RSZ-1: 0] adc_a_raddr   ;
-reg   [ RSZ-1: 0] adc_b_raddr   ;
-reg   [ RSZ-1: 0] adc_a_q_raddr   ;
-reg   [ RSZ-1: 0] adc_b_q_raddr   ;
+reg   [ RSZ-1: 0] amplitude_a_raddr       ;
+reg   [ RSZ-1: 0] amplitude_b_raddr       ;
+reg   [ RSZ-1: 0] error_signal_q10_raddr  ;
+reg   [ RSZ-1: 0] auxiliary_signal_raddr  ;
 reg   [   4-1: 0] adc_rval      ;
 wire              adc_rd_dv     ;
 reg               adc_we        ;
@@ -295,12 +329,12 @@ end
 
 always @(posedge adc_clk_i) begin
    if (adc_we && adc_dv) begin
-      adc_a_buf[adc_wp] <= adc_a_dat ;
-      adc_b_buf[adc_wp] <= adc_b_dat ;
-      adc_a_q_buf[adc_wp] <= adc_a_q_dat ;
-      adc_b_q_buf[adc_wp] <= adc_b_q_dat ;
+      amplitude_a_buf[adc_wp] <= amplitude_a_dat ;
+      amplitude_b_buf[adc_wp] <= amplitude_b_dat ;
+      error_signal_q10_buf[adc_wp] <= error_signal_q10_dat ;
+      auxiliary_signal_buf[adc_wp] <= auxiliary_signal_dat ;
 
-      written_data <= adc_a_dat ;
+      written_data <= amplitude_a_dat ;
    end
    scope_position <= adc_wp;
    scope_writing_now <= adc_we && adc_dv;
@@ -316,15 +350,15 @@ end
 assign adc_rd_dv = adc_rval[3];
 
 always @(posedge adc_clk_i) begin
-   adc_raddr   <= addr[RSZ+1:2] ; // address synchronous to clock
-   adc_a_raddr <= adc_raddr     ; // double register
-   adc_b_raddr <= adc_raddr     ; // otherwise memory corruption at reading
-   adc_a_q_raddr <= adc_raddr     ; // double register
-   adc_b_q_raddr <= adc_raddr     ; // otherwise memory corruption at reading
-   adc_a_rd    <= adc_a_buf[adc_a_raddr] ;
-   adc_b_rd    <= adc_b_buf[adc_b_raddr] ;
-   adc_a_q_rd    <= adc_a_q_buf[adc_a_q_raddr] ;
-   adc_b_q_rd    <= adc_b_q_buf[adc_b_q_raddr] ;
+   adc_raddr                <= addr[RSZ+1:2] ; // synchronous address
+   amplitude_a_raddr        <= adc_raddr ;
+   amplitude_b_raddr        <= adc_raddr ;
+   error_signal_q10_raddr   <= adc_raddr ;
+   auxiliary_signal_raddr   <= adc_raddr ;
+   amplitude_a_rd           <= amplitude_a_buf[amplitude_a_raddr] ;
+   amplitude_b_rd           <= amplitude_b_buf[amplitude_b_raddr] ;
+   error_signal_q10_rd      <= error_signal_q10_buf[error_signal_q10_raddr] ;
+   auxiliary_signal_rd      <= auxiliary_signal_buf[auxiliary_signal_raddr] ;
 end
 
 
@@ -367,10 +401,10 @@ always @(posedge adc_clk_i) begin
 
       case (set_trig_src)
           4'd1 : adc_trig <= adc_trig_sw   ; // manual
-          4'd2 : adc_trig <= adc_trig_ap   ; // A ch rising edge
-          4'd3 : adc_trig <= adc_trig_an   ; // A ch falling edge
-          4'd4 : adc_trig <= adc_trig_bp   ; // B ch rising edge
-          4'd5 : adc_trig <= adc_trig_bn   ; // B ch falling edge
+           4'd2 : adc_trig <= adc_trig_ap   ; // amplitude A rising edge
+           4'd3 : adc_trig <= adc_trig_an   ; // amplitude A falling edge
+           4'd4 : adc_trig <= adc_trig_bp   ; // amplitude B rising edge
+           4'd5 : adc_trig <= adc_trig_bn   ; // amplitude B falling edge
           4'd6 : adc_trig <= ext_trig_p    ; // external - rising edge
           4'd7 : adc_trig <= ext_trig_n    ; // external - falling edge
           4'd8 : adc_trig <= asg_trig_p    ; // ASG - rising edge
@@ -418,15 +452,15 @@ always @(posedge adc_clk_i) begin
       set_b_treshm <= set_b_tresh - set_b_hyst ;
 
       if (adc_dv) begin
-              if ($signed(adc_a_dat) >= $signed(set_a_tresh ))      adc_scht_ap[0] <= 1'b1 ;  // treshold reached
-         else if ($signed(adc_a_dat) <  $signed(set_a_treshm))      adc_scht_ap[0] <= 1'b0 ;  // wait until it goes under hysteresis
-              if ($signed(adc_a_dat) <= $signed(set_a_tresh ))      adc_scht_an[0] <= 1'b1 ;  // treshold reached
-         else if ($signed(adc_a_dat) >  $signed(set_a_treshp))      adc_scht_an[0] <= 1'b0 ;  // wait until it goes over hysteresis
+              if (amplitude_a_dat >= set_a_tresh )  adc_scht_ap[0] <= 1'b1 ;
+         else if (amplitude_a_dat <  set_a_treshm)  adc_scht_ap[0] <= 1'b0 ;
+              if (amplitude_a_dat <= set_a_tresh )  adc_scht_an[0] <= 1'b1 ;
+         else if (amplitude_a_dat >  set_a_treshp)  adc_scht_an[0] <= 1'b0 ;
 
-              if ($signed(adc_b_dat) >= $signed(set_b_tresh ))      adc_scht_bp[0] <= 1'b1 ;
-         else if ($signed(adc_b_dat) <  $signed(set_b_treshm))      adc_scht_bp[0] <= 1'b0 ;
-              if ($signed(adc_b_dat) <= $signed(set_b_tresh ))      adc_scht_bn[0] <= 1'b1 ;
-         else if ($signed(adc_b_dat) >  $signed(set_b_treshp))      adc_scht_bn[0] <= 1'b0 ;
+              if (amplitude_b_dat >= set_b_tresh )  adc_scht_bp[0] <= 1'b1 ;
+         else if (amplitude_b_dat <  set_b_treshm)  adc_scht_bp[0] <= 1'b0 ;
+              if (amplitude_b_dat <= set_b_tresh )  adc_scht_bn[0] <= 1'b1 ;
+         else if (amplitude_b_dat >  set_b_treshp)  adc_scht_bn[0] <= 1'b0 ;
       end
 
       adc_scht_ap[1] <= adc_scht_ap[0] ;
@@ -553,7 +587,7 @@ assign asg_trig_n = (asg_trig_dn == 2'b10) ;
 always @(posedge adc_clk_i) begin
    if (adc_rstn_i == 1'b0) begin
       set_a_tresh   <=  14'd5000   ;
-      set_b_tresh   <= -14'd5000   ;
+      set_b_tresh   <=  14'd5000   ;
       set_dly       <=  32'd0      ;
       set_dec       <=  32'd1      ;
       set_a_hyst    <=  14'd20     ;
@@ -622,8 +656,8 @@ always @(*) begin
      20'h00048 : begin ack <= 1'b1;          rdata <= {{32-25{1'b0}}, set_b_filt_kk}      ; end
      20'h0004C : begin ack <= 1'b1;          rdata <= {{32-25{1'b0}}, set_b_filt_pp}      ; end
 
-     20'h1???? : begin ack <= adc_rd_dv;     rdata <= {2'h0,adc_b_rd,2'h0,adc_a_rd}              ; end
-     20'h2???? : begin ack <= adc_rd_dv;     rdata <= {2'h0,adc_b_q_rd,2'h0,adc_a_q_rd}          ; end
+     20'h1???? : begin ack <= adc_rd_dv;     rdata <= {2'h0,amplitude_b_rd,2'h0,amplitude_a_rd}              ; end
+     20'h2???? : begin ack <= adc_rd_dv;     rdata <= {2'h0,auxiliary_signal_rd,2'h0,error_signal_q10_rd}    ; end
 
        default : begin ack <= 1'b1;          rdata <=  32'h0                              ; end
    endcase

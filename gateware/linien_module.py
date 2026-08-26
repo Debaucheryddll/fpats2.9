@@ -24,7 +24,6 @@ from migen import (
     Cat,
     ClockDomain,
     ClockDomainsRenamer,
-    If,
     Module,
     Mux,
     Signal,
@@ -45,6 +44,7 @@ from gateware.logic.limit import LimitCSR
 from gateware.logic.modulate import Modulate
 from gateware.logic.pid import PID
 from gateware.lowlevel.analog import PitayaAnalog
+from gateware.lowlevel.continuous_capture import ContinuousCapture
 from gateware.lowlevel.crg import CRG
 from gateware.lowlevel.dna import DNA
 from gateware.lowlevel.gpio import Gpio
@@ -100,15 +100,29 @@ class LinienModule(Module, AutoCSR):
         width = 14
         signal_width = 25
         coeff_width = 25
+        # Keep the signal path at 25 bits, but fit each FastChain IIR
+        # multiplication into one native DSP48E1 (25-bit x 18-bit).
+        iir_coeff_width = 18
         chain_factor_bits = 8
 
         self.init_submodules(
-            width, signal_width, coeff_width, chain_factor_bits, platform
+            width,
+            signal_width,
+            coeff_width,
+            iir_coeff_width,
+            chain_factor_bits,
+            platform,
         )
         self.connect_everything(width, signal_width, coeff_width, chain_factor_bits)
 
     def init_submodules(
-        self, width, signal_width, coeff_width, chain_factor_bits, platform
+        self,
+        width,
+        signal_width,
+        coeff_width,
+        iir_coeff_width,
+        chain_factor_bits,
+        platform,
     ):
         sys_double = ClockDomainsRenamer("sys_double")
 
@@ -138,14 +152,14 @@ class LinienModule(Module, AutoCSR):
         self.submodules.fast_a = FastChain(
             width,
             signal_width,
-            coeff_width,
+            iir_coeff_width,
             self.logic.mod,
             offset_signal=self.logic.chain_a_offset_signed,
         )
         self.submodules.fast_b = FastChain(
             width,
             signal_width,
-            coeff_width,
+            iir_coeff_width,
             self.logic.mod,
             offset_signal=self.logic.chain_b_offset_signed,
         )
@@ -162,6 +176,15 @@ class LinienModule(Module, AutoCSR):
         self.submodules.kalman_targets = KalmanTargets(width=signal_width)
         self.submodules.scan_tracker = ScanTrackingController(width=signal_width)
         self.submodules.scopegen = ScopeGen(signal_width)
+        self.submodules.continuous_capture = ContinuousCapture()
+        self.comb += [
+            self.continuous_capture.sample_valid.eq(
+                self.scopegen.continuous_sample_valid
+            ),
+            self.continuous_capture.sample_data.eq(
+                self.scopegen.continuous_sample_data
+            ),
+        ]
         self.submodules.sine_source = SineSource(
             width=width,
             amplitude_reset=SINE_SOURCE_DEFAULT_AMPLITUDE_RAW,
@@ -200,6 +223,7 @@ class LinienModule(Module, AutoCSR):
             "scan_tracker": 11,
             "sine_source": 12,
             "sine_source_a": 13,
+            "continuous_capture": 14,
         }
 
         self.submodules.csrbanks = csr_bus.CSRBankArray(
@@ -234,10 +258,10 @@ class LinienModule(Module, AutoCSR):
 
         # --- 连接 ScanTrackingController 的输入 ---
         self.comb += [
-            # 1. 连接来自 PS (Kalman) 的估计值 (Q15.10)
+            # 1. 连接来自 PS (Kalman) 的时间估计值 (integer fs)
             self.scan_tracker.kalman_est_time.eq(self.kalman_targets.x_target_cmd.storage),
 
-            # 2. 连接 Kalman 的不确定性 (Q15.10)
+            # 2. 连接 Kalman 的时间不确定度 (integer fs)
             self.scan_tracker.kalman_est_uncertainty.eq(self.kalman_targets.t_target_cmd.storage),
 
             # 3. 连接 PL 的实时信号幅值，供扫描跟踪器作强度门限判断
@@ -252,23 +276,32 @@ class LinienModule(Module, AutoCSR):
 
         # FAST PID ---------------------------------------------------------------------
         pid_out = Signal((width, True))
-        control_signal_signed = Signal((width, True))
+
+        # The PS-side Kalman tracker keeps its state in femtoseconds, then maps
+        # the estimated timing deviation back through the discriminator
+        # calibration before writing f_target_cmd.  Despite its legacy name,
+        # f_target_cmd therefore carries a signed Q10 PID error, not the
+        # Kalman time-rate state x[1].  Register it here to isolate the CSR bus
+        # from the PID arithmetic path.
+        #
+        # pid_only_mode controls the demodulation path on the PS side.  It must
+        # not zero the Kalman-derived PID error: doing so silently opens the
+        # feedback loop precisely when PID-only operation is selected.
+        pid_error_input_reg = Signal((signal_width, True), reset=0)
+        self.sync += pid_error_input_reg.eq(
+            self.kalman_targets.f_target_cmd.storage
+        )
         self.comb += [
-            If(
-                self.logic.pid_only_mode.storage,
-                self.logic.pid.input.eq(0),
-                # self.logic.pid.input.eq(self.scan_tracker.time_command_out << s),
-            ).Else(
-                # self.logic.pid.input.eq(self.err_calc.out_e),
-                # self.logic.pid.input.eq(self.scan_tracker.time_command_out << s),
-                self.logic.pid.input.eq(self.err_calc.out_e),
-            ),
+            self.logic.pid.input.eq(pid_error_input_reg),
 
             pid_out.eq(self.logic.pid.pid_out >> s),
         ]
+        # Both DDS blocks remain software-visible, but neither one is modulated
+        # by the PID in the direct-feedback routing below.  DAC A uses its
+        # standalone sine_source_a; the DAC B sine_source is intentionally not
+        # connected to a physical output.
         self.comb += [
-            control_signal_signed.eq(self.logic.control_signal),
-            self.sine_source.pid_amplitude_input.eq(control_signal_signed),
+            self.sine_source.pid_amplitude_input.eq(0),
             self.sine_source_a.pid_amplitude_input.eq(0),
         ]
 
@@ -283,23 +316,70 @@ class LinienModule(Module, AutoCSR):
         self.comb +=[
             self.logic.limit_fast1.x.eq(pid_out),
             self.logic.control_signal.eq(self.logic.limit_fast1.y),
-            # DAC 输出来自限幅后的信号
-            # self.analog.dac_a.eq(self.logic.limit_fast1.y),
+            # DAC A retains its independent sine-source function.  DAC B is the
+            # direct, signed 14-bit PID feedback output after limit_fast1.
             self.analog.dac_a.eq(self.sine_source_a.output),
-            self.analog.dac_b.eq(self.sine_source.output),
+            self.analog.dac_b.eq(self.logic.control_signal),
         ]
 
 
 class DummyID(Module, AutoCSR):
-    def __init__(self):
+    def __init__(
+        self,
+        adc_clock_active_ps=0,
+        pll_locked_ps=0,
+        pll_reset_ps=0,
+        adc_frequency_valid_ps=0,
+        adc_edges_per_window_ps=0,
+    ):
+        # Both registers are intentionally hosted entirely in the PS FCLK
+        # domain, so they remain readable even when the ADC clock or its PLL is
+        # absent.  Keep the legacy ID at address 0 exactly equal to one and put
+        # diagnostics in a new word at address 4.
         self.id = CSRStatus(1, reset=1)
+        # clock_status bit 0: raw ADC clock activity detected
+        # clock_status bit 1: ADC PLL locked (synchronized into PS domain)
+        # clock_status bit 2: ADC PLL reset/retry currently asserted
+        # clock_status bit 3: raw ADC frequency measurement is valid
+        self.clock_status = CSRStatus(4)
+        self.comb += self.clock_status.status.eq(
+            Cat(
+                adc_clock_active_ps,
+                pll_locked_ps,
+                pll_reset_ps,
+                adc_frequency_valid_ps,
+            )
+        )
+        # Number of raw ADC clock edges measured during 2**20 PS FCLK0
+        # cycles.  At the expected 125 MHz / 125 MHz ratio this should be
+        # close to 0x100000 (1_048_576).
+        self.adc_edges_per_window = CSRStatus(24)
+        self.comb += self.adc_edges_per_window.status.eq(
+            adc_edges_per_window_ps
+        )
 
 
 class DummyHK(Module, AutoCSR):
-    def __init__(self):
-        self.submodules.id = DummyID()
+    def __init__(
+        self,
+        adc_clock_active_ps=0,
+        pll_locked_ps=0,
+        pll_reset_ps=0,
+        adc_frequency_valid_ps=0,
+        adc_edges_per_window_ps=0,
+    ):
+        self.submodules.id = DummyID(
+            adc_clock_active_ps,
+            pll_locked_ps,
+            pll_reset_ps,
+            adc_frequency_valid_ps,
+            adc_edges_per_window_ps,
+        )
         self.submodules.csrbanks = csr_bus.CSRBankArray(self, lambda name, mem: 0)
-        self.submodules.sys2csr = Sys2CSR()
+        # The housekeeping bank has multiple read-only diagnostics.  Use the
+        # address-aligned SYS-to-CSR path so a standalone `monitor` read
+        # returns the requested register rather than the idle address 0 ID.
+        self.submodules.sys2csr = Sys2CSR(direct_address=True)
         self.submodules.csrcon = csr_bus.Interconnect(
             self.sys2csr.csr, self.csrbanks.get_buses()
         )
@@ -307,14 +387,25 @@ class DummyHK(Module, AutoCSR):
 
 
 class RootModule(Module):
-    def __init__(self, platform):
+    def __init__(self, platform, diagnostic_pll_from_ps=False):
         self.submodules.ps = PitayaPS(platform.request("cpu"))
         self.submodules.crg = CRG(
-            platform.request("clk125"), self.ps.fclk[0], ~self.ps.frstn[0]
+            platform.request("clk125"),
+            self.ps.fclk[0],
+            ~self.ps.frstn[0],
+            diagnostic_pll_from_ps=diagnostic_pll_from_ps,
         )
         self.submodules.linien = LinienModule(platform)
 
-        self.submodules.hk = ClockDomainsRenamer("sys_ps")(DummyHK())
+        self.submodules.hk = ClockDomainsRenamer("sys_ps")(
+            DummyHK(
+                self.crg.adc_clock_active_ps,
+                self.crg.pll_locked_ps,
+                self.crg.pll_reset_ps,
+                self.crg.adc_frequency_valid_ps,
+                self.crg.adc_edges_per_window_ps,
+            )
+        )
 
         self.submodules.ic = SysInterconnect(
             self.ps.axi.sys,
@@ -323,5 +414,9 @@ class RootModule(Module):
             self.linien.scopegen.asg_sys,
             self.linien.syscdc.source,
         )
+
+        # HP0 and the capture engine share the ADC-derived system clock.  The
+        # PS wrapper returns AXI ready/response signals on the same interface.
+        self.comb += self.ps.connect_hp0(self.linien.continuous_capture.axi)
 
 

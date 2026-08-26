@@ -128,48 +128,19 @@ class Parameters:
         self._remote_listener_callbacks = {}
 
         self.to_plot = Parameter(sync=False)
+        """Pickled semantic Scope display frame containing four 16384-point arrays.
+
+        The normal display fields are ``amplitude_signal_a``,
+        ``amplitude_signal_b``, signed integer-Q10 ``error_signal`` and the currently
+        unused ``auxiliary_signal``.  ``frame_metadata`` defines the sequence, point
+        count, decimation, sample interval and fixed-point format.
         """
-        The `to_plot` parameter is a pickled dictionary that contains signals that may
-         be plotted. It may contain these signals:
-          - `error_signal`:
-              Error signal derived from the error-signal calculator.
-          - `error_signal_quadrature`:
-              IQ-demodulated and low-pass-filtered quadrature error signal.
-          - `error_signal_2` and `error_signal_2_quadrature`:
-              IQ-demodulated and low-pass-filtered error signals from ANALOG IN 1. These
-               signals are only available if dual-channel spectroscopy mode is enabled.
-          - `demodulated_iir_a` and `demodulated_iir_b`:
-              IQ-demodulated and IIR low-pass-filtered in-phase signals from fast
-              channels A and B.
-          - `monitor_signal`:
-              Signal recorded from ANALOG IN 1 without demodulation. Only available if
-              dual channel mode is not enabled.
-          - `amplitude_signal`:
-              Sum of the channel-A and channel-B amplitudes.
-          - `amplitude_signal_a` and `amplitude_signal_b`:
-              CORDIC magnitudes for fast channels A and B, restored to the input I/Q
-              amplitude scale by the server.
-          - `control_signal`:
-              Output of the PID controller.
-          - `scan_tracker_state` and `scan_tracker_power_level`:
-              Current scan-tracking state and restored A+B amplitude level.
-          - `amplitude_sum_threshold`:
-              Active restored A+B amplitude threshold shared by Kalman and scan logic.
-          - `pid_setpoint`:
-              Current PID setpoint.
-          - `kalman_running`:
-              Whether the server-side TPFC Kalman tracker thread is alive.
-          - `kalman_measurement_mode`:
-              Current Kalman measurement mode, normally `normal` or `fade`.
-          - `kalman_input_time_offset_fs`:
-              Latest measured timing offset converted from E for Kalman diagnostics.
-          - `kalman_estimated_time_offset_fs`:
-              Latest Kalman state estimate converted from E to femtoseconds.
-          - `kalman_time_uncertainty_fs`:
-              Latest Kalman one-sigma timing uncertainty converted to femtoseconds.
-          - `slow`:
-              Output of slow additional integrator on slow analog output. Note that this
-              value is not an array but a single point.
+
+        self.acquisition_scalar_state = Parameter(sync=False)
+        """Pickled low-speed CSR/runtime state, independent of display frames.
+
+        This state feeds runtime labels, threshold monitoring and long-running scalar
+        logs.  It must never be appended to the Scope display curves.
         """
 
         self.signal_stats = Parameter(sync=False, loggable=True)
@@ -362,8 +333,7 @@ class Parameters:
             loggable=True,
         )
         """
-        Calibrated DAC B sine-source amplitude counts. GUI Vpp values are converted
-        with ``sine_source_vpp_to_raw`` from ``linien_common.common``.
+        DAC B sine-source carrier amplitude in native FPGA counts (0..8191).
         """
 
         self.sine_source_am_frequency = Parameter(
@@ -382,8 +352,7 @@ class Parameters:
             loggable=True,
         )
         """
-        Calibrated DAC B AM amplitude counts. GUI Vpp values use the same conversion
-        as the carrier amplitude.
+        DAC B signed AM depth in native FPGA counts (-8192..8191).
         """
 
         self.sine_source_a_frequency = Parameter(
@@ -403,8 +372,7 @@ class Parameters:
             loggable=True,
         )
         """
-        Calibrated DAC A sine-source amplitude counts. It uses the same GUI conversion
-        and FPGA reset scale as DAC B.
+        DAC A sine-source carrier amplitude in native FPGA counts (0..8191).
         """
 
         self.sine_source_a_am_frequency = Parameter(
@@ -423,7 +391,7 @@ class Parameters:
             loggable=True,
         )
         """
-        Calibrated DAC A AM amplitude counts. It uses the same conversion as DAC B.
+        DAC A signed AM depth in native FPGA counts (-8192..8191).
         """
 
         self.pid_feedback_to_sine_enabled = Parameter(start=False, restorable=True)
@@ -469,6 +437,16 @@ class Parameters:
             start=1.0, min_=0.0, max_=8.0, restorable=True, loggable=True
         )
         """FPGA amplitude correction gain for channel B."""
+
+        self.main_pulse_threshold = Parameter(
+            start=200, min_=1, max_=32767, restorable=True, loggable=True
+        )
+        """High A+B threshold, in restored ADC-equivalent amplitude counts."""
+
+        self.main_pulse_window_us = Parameter(
+            start=16.0, min_=0.1, max_=1000.0, restorable=True, loggable=True
+        )
+        """Main-pulse error-processing window width in microseconds."""
 
         # The following parameters exist twice, i.e. once per channel
         self.demodulation_phase_a = Parameter(
@@ -688,6 +666,9 @@ class Parameters:
 
 
         # ------------------- PSD ACQUISITION PARAMETERS ------------------------------
+        # Generic long-running server task handle.  This used to live in the
+        # removed Autolock block, but PSD start/stop and the GUI still require it.
+        self.task = Parameter(start=None, sync=False)
         self.acquisition_raw_enabled = Parameter(start=False)
         self.acquisition_raw_decimation = Parameter(start=1)
         self.acquisition_raw_data = Parameter()
@@ -705,7 +686,7 @@ class Parameters:
         self.psd_algorithm = Parameter(start=PSDAlgorithm.LPSD, restorable=True)
         self.psd_acquisition_running = Parameter(start=False)
         self.psd_acquisition_max_decimation = Parameter(
-            start=18, min_=1, max_=32, restorable=True
+            start=18, min_=1, max_=31, restorable=True
         )
 
         # ------------------- TPFC KALMAN PARAMETERS ----------------------------------
@@ -718,43 +699,43 @@ class Parameters:
         Typically matches TPFCTrackerService loop interval.
         """
 
-        self.tpfc_kalman_proc_noise_t = Parameter(start=0.003, min_=0, max_=1, restorable=True)
-        """Process noise for normalized error E."""
+        self.tpfc_kalman_proc_noise_t = Parameter(start=0.05, min_=0, max_=1000, restorable=True)
+        """Process noise for time offset t, in fs."""
 
-        self.tpfc_kalman_proc_noise_f = Parameter(start=0.05, min_=0, max_=10, restorable=True)
-        """Process noise for the normalized-error slope dE/dt."""
+        self.tpfc_kalman_proc_noise_f = Parameter(start=5.0, min_=0, max_=1e6, restorable=True)
+        """Process noise for time-rate f, in fs/s."""
 
-        self.tpfc_kalman_proc_noise_drift = Parameter(start=0.3, min_=0, max_=1, restorable=True)
-        """Process noise for the normalized-error curvature d2E/dt2."""
+        self.tpfc_kalman_proc_noise_drift = Parameter(start=50.0, min_=0, max_=1e8, restorable=True)
+        """Process noise for time drift, in fs/s^2."""
 
-        self.tpfc_kalman_meas_noise_base = Parameter(start=1e-2, min_=0, max_=1.0, restorable=True)
-        """Base measurement noise std dev for normalized error E."""
+        self.tpfc_kalman_meas_noise_base = Parameter(start=1.2, min_=0, max_=1000.0, restorable=True)
+        """Base measurement noise std dev for calibrated timing, in fs."""
 
-        self.tpfc_kalman_meas_noise_fade = Parameter(start=0.3, min_=0, max_=1.0, restorable=True)
-        """Measurement noise std dev for normalized error E during fades."""
+        self.tpfc_kalman_meas_noise_fade = Parameter(start=36.0, min_=0, max_=100000.0, restorable=True)
+        """Measurement noise std dev for calibrated timing during fades, in fs."""
 
         self.tpfc_kalman_power_threshold = Parameter(start=2000, min_=0, max_=65535, restorable=True)
-        """Power threshold used to detect fading for dynamic R."""
+        """Restored A+B amplitude-count threshold used to detect fading."""
 
         # ------------- Initial State (x = [t, f, drift]) ------------------
         self.tpfc_kalman_init_t = Parameter(start=0.0, restorable=True)
-        """Initial normalized error estimate E."""
+        """Initial time-offset estimate, in fs."""
 
         self.tpfc_kalman_init_f = Parameter(start=0.0, restorable=True)
-        """Initial normalized-error slope estimate dE/dt."""
+        """Initial time-rate estimate, in fs/s."""
 
         self.tpfc_kalman_init_d = Parameter(start=0.0, restorable=True)
-        """Initial frequency drift estimate."""
+        """Initial time-drift estimate, in fs/s^2."""
 
         # ------------- Initial Covariance Matrix diagonal ------------------
-        self.tpfc_kalman_init_cov_t = Parameter(start=0.0004, min_=0, max_=1e6, restorable=True)
-        """Initial covariance for normalized error E."""
+        self.tpfc_kalman_init_cov_t = Parameter(start=4.0, min_=0, max_=1e6, restorable=True)
+        """Initial covariance for time offset, in fs^2."""
 
-        self.tpfc_kalman_init_cov_f = Parameter(start=0.04, min_=0, max_=1e6, restorable=True)
-        """Initial covariance for normalized-error slope dE/dt."""
+        self.tpfc_kalman_init_cov_f = Parameter(start=25.0, min_=0, max_=1e6, restorable=True)
+        """Initial covariance for time rate, in (fs/s)^2."""
 
-        self.tpfc_kalman_init_cov_d = Parameter(start=1.0, min_=0, max_=1e6, restorable=True)
-        """Initial covariance for normalized-error curvature d2E/dt2."""
+        self.tpfc_kalman_init_cov_d = Parameter(start=2500.0, min_=0, max_=1e8, restorable=True)
+        """Initial covariance for time drift, in (fs/s^2)^2."""
 
         self.scan_slew_rate = Parameter(start=40.0, min_=0, max_=500.0, restorable=True)
         self.scan_full_range = Parameter(start=5.0, min_=0, max_=50.0, restorable=True)

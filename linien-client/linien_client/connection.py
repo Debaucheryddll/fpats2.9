@@ -17,7 +17,7 @@
 
 import logging
 from socket import gaierror
-from time import sleep
+from time import monotonic, sleep
 from traceback import print_exc
 from typing import Callable, Optional
 
@@ -69,6 +69,7 @@ class LinienClient:
         call_on_error: Optional[Callable] = None,
     ) -> None:
         self.connection = None
+        connect_started = monotonic()
 
         i = -1
         while True:
@@ -76,19 +77,39 @@ class LinienClient:
             try:
                 logger.info(f"Try to connect to {self.device.host}:{self.device.port}")
 
+                attempt_started = monotonic()
+                logger.info(
+                    "CONN_PERF client connect_attempt_start host=%s port=%s "
+                    "attempt=%d",
+                    self.device.host,
+                    self.device.port,
+                    i + 1,
+                )
                 self.connection = rpyc.connect(
                     self.device.host,
                     self.device.port,
                     service=self.client_service,
                     config={"allow_pickle": True},
                 )
+                logger.info(
+                    "CONN_PERF client rpyc_connect elapsed_s=%.3f attempt=%d",
+                    monotonic() - attempt_started,
+                    i + 1,
+                )
 
                 cls = RemoteParameters
                 if call_on_error:
                     cls = self._catch_network_errors(cls, call_on_error)
 
+                parameters_started = monotonic()
                 self.parameters = cls(
                     self.connection.root, self.uuid, use_parameter_cache
+                )
+                logger.info(
+                    "CONN_PERF client remote_parameters_ready elapsed_s=%.3f "
+                    "attempt=%d",
+                    monotonic() - parameters_started,
+                    i + 1,
                 )
 
                 self.control: LinienControlService = self.connection.root
@@ -125,13 +146,25 @@ class LinienClient:
             raise GeneralConnectionError()
 
         # now check that the remote version is the same as ours
+        version_check_started = monotonic()
         remote_version = self.connection.root.exposed_get_server_version().split("+")[0]
         local_version = __version__.split("+")[0]
+        logger.info(
+            "CONN_PERF client version_check elapsed_s=%.3f remote=%s local=%s",
+            monotonic() - version_check_started,
+            remote_version,
+            local_version,
+        )
 
         if (remote_version != local_version) and not ("dev" in local_version):
             raise InvalidServerVersionException(local_version, remote_version)
 
         self.connected = True
+        logger.info(
+            "CONN_PERF client connect_total elapsed_s=%.3f attempts=%d",
+            monotonic() - connect_started,
+            i + 1,
+        )
         logger.info("Connection established!")
 
     def disconnect(self) -> None:

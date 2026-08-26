@@ -3,9 +3,6 @@ import sys
 import types
 from pathlib import Path
 
-import pytest
-
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 GUI_PACKAGE = PROJECT_ROOT / "linien-gui" / "linien_gui"
 
@@ -48,38 +45,25 @@ def _load_calibration_module():
     return module
 
 
-def test_sine_source_vpp_conversion_matches_scope_fit():
+def test_voltage_calibration_only_contains_error_signal_q10_scale():
     calibration = _load_calibration_module()
-    measured_output_gain = 1.3161235955056179
-    old_counts_per_vpp = 4095.75
-    assert calibration.SINE_SOURCE_COUNTS_PER_VPP == 3110.0
-
-    for requested_vpp in (0.6, 0.8, 1.6):
-        raw_value = calibration.sine_source_vpp_to_raw(requested_vpp)
-        modeled_scope_vpp = (
-            raw_value / old_counts_per_vpp * measured_output_gain
-        )
-        assert modeled_scope_vpp == pytest.approx(requested_vpp, abs=0.002)
-        assert calibration.sine_source_raw_to_vpp(raw_value) == pytest.approx(
-            requested_vpp
-        )
+    assert calibration.ERROR_SIGNAL_COUNTS_PER_UNIT == 1024
+    assert calibration.DAC_A_RAW_COUNTS_PER_VPP == 4096.0
+    assert calibration.DAC_B_RAW_COUNTS_PER_VPP == 4096.0
+    assert calibration.ADC_A_RESTORED_COUNTS_PER_VPP == 4096.0
+    assert calibration.ADC_B_RESTORED_COUNTS_PER_VPP == 4096.0
+    assert calibration.dac_raw_counts_to_estimated_vpp(4096, "A") == 1.0
+    assert calibration.adc_restored_counts_to_calibrated_vpp(4096, "B") == 1.0
 
 
-def test_amplitude_calibration_is_referenced_to_actual_scope_volts():
-    calibration = _load_calibration_module()
-
-    assert calibration.AMPLITUDE_COUNTS_PER_VOLT == pytest.approx(
-        2788.491911042814
-    )
-
-
-def test_both_sine_sources_use_the_calibrated_vpp_conversion():
+def test_both_sine_sources_use_raw_counts_without_voltage_conversion():
     source = (GUI_PACKAGE / "ui" / "modulation_sweep_panel.py").read_text(
         encoding="utf-8"
     )
 
-    assert source.count("            sine_source_raw_to_vpp,") == 4
-    assert source.count("sine_source_vpp_to_raw(self.") == 4
+    assert "sine_source_raw_to_vpp" not in source
+    assert "sine_source_vpp_to_raw" not in source
+    assert source.count("round(self.sineSource") == 4
 
 
 def test_error_signal_display_uses_q10_normalization():
@@ -90,11 +74,15 @@ def test_error_signal_display_uses_q10_normalization():
     plot_source = (GUI_PACKAGE / "ui" / "plot_widget.py").read_text(
         encoding="utf-8"
     )
+    frame_source = (GUI_PACKAGE / "scope_frame.py").read_text(
+        encoding="utf-8"
+    )
     main_window_source = (GUI_PACKAGE / "ui" / "main_window.py").read_text(
         encoding="utf-8"
     )
 
-    assert "error_series / ERROR_SIGNAL_COUNTS_PER_UNIT" in plot_source
+    assert "prepare_scope_display_frame(to_plot)" in plot_source
+    assert "1 << ERROR_SIGNAL_Q10_FRACTIONAL_BITS" in frame_source
     assert "float(value) / ERROR_SIGNAL_COUNTS_PER_UNIT" in main_window_source
 
 

@@ -55,15 +55,20 @@ def test_plot_dispatch_continues_after_one_callback_fails():
         def exception(*args):
             logged_exceptions.append(args)
 
+        @staticmethod
+        def info(*_args):
+            pass
+
     dispatch = _load_method(
         GUI_PACKAGE / "app.py",
         "LinienApp",
         "_dispatch_to_plot_data",
-        {"pickle": pickle, "logger": Logger()},
+        {"pickle": pickle, "logger": Logger(), "monotonic": lambda: 1.0},
     )
     received = []
     app = type("App", (), {})()
     app.record_plot_data = lambda value: None
+    app._connection_perf_first_plot_logged = False
 
     def failing_callback(data):
         raise RuntimeError("expected test failure")

@@ -12,11 +12,12 @@ logger.setLevel(logging.INFO)
 
 class KalmanFilterTimeFrequency:
     """
-    一个用于跟踪相对时间偏移、频率偏移和频率漂移率的线性卡尔曼滤波器 (三阶状态)。
-    (修改版：使用动态R处理信号衰落)
+    三状态 timing-domain Kalman filter for FPATS tracking.
 
-    状态向量 x = [时间偏移 (s), 频率偏移 (Hz), 频率漂移率 (Hz/s)]^T
-    测量值 z = [测量到的时间偏移 (s)]
+    State vector:
+        x = [time_offset_fs, time_rate_fs_per_s, time_drift_fs_per_s2]^T
+    Measurement:
+        z = measured time_offset_fs from the calibrated A/B discriminator.
     """
 
     def __init__(self, dt: float,
@@ -24,10 +25,10 @@ class KalmanFilterTimeFrequency:
                  process_noise_std_f: float,
                  process_noise_std_drift: float,
                  base_measurement_noise_std: float,
-                 fade_measurement_noise_std: float,  # <-- (新增) 衰落时的噪声
+                 fade_measurement_noise_std: float,
                  power_threshold: float,
                  initial_state: np.ndarray = np.zeros((3, 1)),
-                 initial_covariance_diag: tuple[float, float, float] = (1e-9, 1e-3, 1e-1)):
+                 initial_covariance_diag: tuple[float, float, float] = (4.0, 25.0, 2500.0)):
 
         if dt <= 0:
             raise ValueError("dt 必须是正数")
@@ -70,7 +71,7 @@ class KalmanFilterTimeFrequency:
 
         # --- (修改) 存储两种测量噪声 ---
         self.R_base = np.array([[base_measurement_noise_std ** 2]])
-        self.R_fade = np.array([[fade_measurement_noise_std ** 2]])  # <-- 衰落时的 R
+        self.R_fade = np.array([[fade_measurement_noise_std ** 2]])
 
         # --- 状态协方差矩阵 P (3x3) ---
         if len(initial_covariance_diag) != 3 or any(p < 0 for p in initial_covariance_diag):
@@ -104,7 +105,7 @@ class KalmanFilterTimeFrequency:
         if measurement_mode != self.measurement_mode:
             logger.info(
                 "Kalman娴嬮噺妯″紡鍒囨崲: %s -> %s "
-                "(amplitude=%s, threshold=%s)",
+                "(amplitude_counts=%s, threshold_counts=%s)",
                 self.measurement_mode or "uninitialized",
                 measurement_mode,
                 power_level,
@@ -125,14 +126,14 @@ class KalmanFilterTimeFrequency:
         self,
         velocity_decay: float = 0.95,
         drift_decay: float = 0.80,
-        hold_process_noise_std_t: float = 0.003,
-        max_velocity: float = 0.5,
+        hold_process_noise_std_t: float = 0.05,
+        max_velocity: float = 100.0,
     ) -> np.ndarray:
         """Damped prediction used when the optical amplitude is too low.
 
-        In hard fade the current normalized error is not trustworthy enough for
+        In hard fade the current timing observation is not trustworthy enough for
         an update. A full third-order free prediction can therefore let the
-        slope/drift states drive ``x[0]`` far outside the physical error range.
+        rate/drift states drive ``x[0]`` far outside the calibrated timing range.
         This hold prediction keeps the last credible timing estimate, damps the
         velocity/drift states, and inflates only the timing uncertainty slowly.
         """
@@ -181,7 +182,7 @@ class KalmanFilterTimeFrequency:
         if measurement_mode != self.measurement_mode:
             logger.info(
                 "Kalman测量模式切换: %s -> %s "
-                "(amplitude=%s, threshold=%s)",
+                "(amplitude_counts=%s, threshold_counts=%s)",
                 self.measurement_mode or "uninitialized",
                 measurement_mode,
                 power_level,

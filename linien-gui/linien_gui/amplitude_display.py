@@ -10,23 +10,42 @@
 from math import isfinite
 from typing import Any
 
-from linien_gui.voltage_calibration import (
-    AMPLITUDE_COUNTS_PER_VOLT,
-    AMPLITUDE_DISPLAY_FLOOR_VOLTS,
-)
+from linien_gui.voltage_calibration import adc_restored_counts_to_calibrated_vpp
 
-
-def format_amplitude_value(value: Any) -> str:
-    """Convert restored amplitude counts to a display-only voltage magnitude."""
+def _valid_counts(value: Any):
 
     try:
         amplitude_counts = float(value)
     except (TypeError, ValueError):
-        return "-"
+        return None
 
     if not isfinite(amplitude_counts) or amplitude_counts < 0:
+        return None
+    return amplitude_counts
+
+
+def format_amplitude_value(value: Any, channel: str) -> str:
+    """Show authoritative restored counts and display-only calibrated input Vpp."""
+
+    counts = _valid_counts(value)
+    if counts is None:
         return "-"
-    amplitude_volts = amplitude_counts / AMPLITUDE_COUNTS_PER_VOLT
-    if amplitude_volts < AMPLITUDE_DISPLAY_FLOOR_VOLTS:
-        amplitude_volts = 0.0
-    return f"{amplitude_volts:.3f}"
+    vpp = adc_restored_counts_to_calibrated_vpp(counts, channel)
+    return f"{int(round(counts))} counts / {vpp:.3f} Vpp"
+
+
+def format_amplitude_sum(value_a: Any, value_b: Any, fallback_sum: Any) -> str:
+    """Show A+B counts and the sum of independently calibrated channel voltages."""
+
+    counts_a = _valid_counts(value_a)
+    counts_b = _valid_counts(value_b)
+    counts_sum = _valid_counts(fallback_sum)
+    if counts_a is None or counts_b is None:
+        return "-" if counts_sum is None else f"{int(round(counts_sum))} counts"
+    if counts_sum is None:
+        counts_sum = counts_a + counts_b
+    equivalent_vpp = (
+        adc_restored_counts_to_calibrated_vpp(counts_a, "A")
+        + adc_restored_counts_to_calibrated_vpp(counts_b, "B")
+    )
+    return f"{int(round(counts_sum))} counts / {equivalent_vpp:.3f} Vpp eq."

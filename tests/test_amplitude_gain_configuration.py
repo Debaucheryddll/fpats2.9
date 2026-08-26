@@ -44,6 +44,11 @@ from linien_server.registers import Registers
 
 GAIN_FRACTIONAL_BITS = 12
 UNITY_GAIN = 1 << GAIN_FRACTIONAL_BITS
+CORDIC_CIRCULAR_GAIN = 1.646760258121
+
+
+def compensated_gain_raw(gain):
+    return round(gain * UNITY_GAIN / CORDIC_CIRCULAR_GAIN)
 
 
 class FakeAcquisition:
@@ -110,7 +115,7 @@ def test_amplitude_gain_csrs_are_writable_q4_12_words():
         assert writable
 
 
-def test_registers_encode_independent_amplitude_gains_as_q4_12():
+def test_registers_encode_gains_with_demod_cordic_compensation():
     parameters = Parameters()
     parameters.amplitude_gain_a.value = 3.162
     parameters.amplitude_gain_b.value = 0.5
@@ -118,12 +123,44 @@ def test_registers_encode_independent_amplitude_gains_as_q4_12():
 
     registers.write_registers()
 
-    assert registers.acquisition.writes["err_calc_amplitude_gain_a"] == round(
-        3.162 * UNITY_GAIN
-    )
-    assert registers.acquisition.writes["err_calc_amplitude_gain_b"] == round(
-        0.5 * UNITY_GAIN
-    )
+    assert registers.acquisition.writes[
+        "err_calc_amplitude_gain_a"
+    ] == compensated_gain_raw(3.162)
+    assert registers.acquisition.writes[
+        "err_calc_amplitude_gain_b"
+    ] == compensated_gain_raw(0.5)
+
+
+def test_main_pulse_parameters_have_stage12_defaults():
+    parameters = Parameters()
+
+    assert parameters.main_pulse_threshold.value == 200
+    assert parameters.main_pulse_threshold.min == 1
+    assert parameters.main_pulse_threshold.max == 32767
+    assert parameters.main_pulse_window_us.value == 16.0
+    assert parameters.main_pulse_window_us.min == 0.1
+    assert parameters.main_pulse_window_us.max == 1000.0
+
+
+def test_registers_encode_main_pulse_threshold_and_window():
+    parameters = Parameters()
+    parameters.main_pulse_threshold.value = 200
+    parameters.main_pulse_window_us.value = 16.0
+    registers = make_registers(parameters)
+
+    registers.write_registers()
+
+    assert registers.acquisition.writes[
+        "err_calc_main_pulse_threshold"
+    ] == round(200 * (1 << 10) * CORDIC_CIRCULAR_GAIN / 4)
+    assert registers.acquisition.writes[
+        "err_calc_main_pulse_window_cycles"
+    ] == 2000
+
+
+def test_main_pulse_csrs_match_stage12_contract():
+    assert csrmap.csr["err_calc_main_pulse_threshold"][2:] == (24, True)
+    assert csrmap.csr["err_calc_main_pulse_window_cycles"][2:] == (17, True)
 
 
 def test_general_panel_exposes_two_amplitude_gain_spin_boxes():
@@ -154,6 +191,26 @@ def test_general_panel_exposes_two_amplitude_gain_spin_boxes():
                 assert value_node.text == expected_value
 
 
+def test_general_panel_exposes_main_pulse_controls():
+    ui_path = PROJECT_ROOT / "linien-gui" / "linien_gui" / "ui" / "general_panel.ui"
+    root = ET.parse(ui_path).getroot()
+
+    threshold = root.find(".//widget[@name='mainPulseThresholdSpinBox']")
+    window = root.find(".//widget[@name='mainPulseWindowUsSpinBox']")
+
+    assert threshold is not None
+    assert threshold.attrib["class"] == "QSpinBox"
+    assert int(threshold.find("./property[@name='minimum']/number").text) == 1
+    assert int(threshold.find("./property[@name='maximum']/number").text) == 32767
+    assert int(threshold.find("./property[@name='value']/number").text) == 200
+
+    assert window is not None
+    assert window.attrib["class"] == "QDoubleSpinBox"
+    assert float(window.find("./property[@name='minimum']/double").text) == 0.1
+    assert float(window.find("./property[@name='maximum']/double").text) == 1000.0
+    assert float(window.find("./property[@name='value']/double").text) == 16.0
+
+
 def test_general_panel_binds_both_amplitude_gain_parameters():
     panel_path = PROJECT_ROOT / "linien-gui" / "linien_gui" / "ui" / "general_panel.py"
     source = panel_path.read_text(encoding="utf-8")
@@ -173,3 +230,18 @@ def test_general_panel_binds_both_amplitude_gain_parameters():
             source,
         )
         assert f"def on_amplitude_gain_{channel}_changed(self, value)" in source
+
+
+def test_general_panel_binds_main_pulse_parameters():
+    panel_path = PROJECT_ROOT / "linien-gui" / "linien_gui" / "ui" / "general_panel.py"
+    source = panel_path.read_text(encoding="utf-8")
+
+    for parameter_name, widget_name in (
+        ("main_pulse_threshold", "mainPulseThresholdSpinBox"),
+        ("main_pulse_window_us", "mainPulseWindowUsSpinBox"),
+    ):
+        assert re.search(
+            rf"param2ui\(\s*self\.parameters\.{parameter_name},"
+            rf"\s*self\.{widget_name}",
+            source,
+        )

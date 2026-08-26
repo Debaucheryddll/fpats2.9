@@ -31,12 +31,36 @@ from linien_server.tracking.fixed_point_utils import FixedPointConverter
 # This reduces wideband noise spikes when no signal is present.
 AUTO_FILTER_MAX_FREQUENCY_HZ = 500_000
 AMPLITUDE_GAIN_FRACTIONAL_BITS = 12
+CORDIC_CIRCULAR_GAIN = 1.646760258121
+FPGA_CLOCK_HZ = 125_000_000
+
+SCOPEGEN_SIGNAL_ROUTES = {
+    "scopegen_amplitude_a_sel": "err_calc_amplitude_signal_a_out",
+    "scopegen_amplitude_b_sel": "err_calc_amplitude_signal_b_out",
+    "scopegen_error_signal_q10_sel": "err_calc_out_e",
+    "scopegen_auxiliary_signal_sel": "zero",
+}
 
 
 def amplitude_gain_to_raw(gain: float) -> int:
-    """Encode a non-negative amplitude gain as an unsigned Q4.12 word."""
+    """Encode user gain together with inverse demodulator-CORDIC gain."""
 
-    return int(round(float(gain) * (1 << AMPLITUDE_GAIN_FRACTIONAL_BITS)))
+    return int(
+        round(
+            float(gain)
+            * (1 << AMPLITUDE_GAIN_FRACTIONAL_BITS)
+            / CORDIC_CIRCULAR_GAIN
+        )
+    )
+
+
+def _scopegen_selector_values() -> dict[str, int]:
+    """Return the fixed semantic ScopeGen input-selector values."""
+
+    return {
+        selector: csrmap.signals.index(signal)
+        for selector, signal in SCOPEGEN_SIGNAL_ROUTES.items()
+    }
 
 
 class Registers:
@@ -142,6 +166,20 @@ class Registers:
             err_calc_amplitude_gain_b=amplitude_gain_to_raw(
                 self.parameters.amplitude_gain_b.value
             ),
+            err_calc_main_pulse_threshold=(
+                FixedPointConverter.amplitude_to_cordic_magnitude(
+                    self.parameters.main_pulse_threshold.value,
+                    csrmap.csr["err_calc_main_pulse_threshold"][2],
+                    10,
+                )
+            ),
+            err_calc_main_pulse_window_cycles=int(
+                round(
+                    float(self.parameters.main_pulse_window_us.value)
+                    * FPGA_CLOCK_HZ
+                    / 1_000_000
+                )
+            ),
             logic_chain_a_factor=factor_a,
             logic_chain_b_factor=factor_b,
             logic_chain_a_offset=twos_complement(
@@ -213,8 +251,9 @@ class Registers:
             fast_b_y_tap=2,
             fast_b_dy_sel=csrmap.signals.index("zero"),
             fast_b_invert=int(self.parameters.invert_b.value),
-            # trigger on sweep
-            scopegen_external_trigger=1,
+            # Scope frames use the manual software trigger.  Keep the unused
+            # external selector on GPIO rather than the removed sweep source.
+            scopegen_external_trigger=0,
             gpio_p_oes=0b11111111,
             gpio_n_oes=0b11111111,
             gpio_p_outs=self.parameters.gpio_p_out.value,
@@ -225,38 +264,9 @@ class Registers:
         )
 
 
-        if self.parameters.lock.value:
-            # display combined error signal and control signal
-            new.update(
-                {
-                    "scopegen_adc_a_sel": csrmap.signals.index(
-                        "err_calc_out_e"
-                    ),
-                    "scopegen_adc_a_q_sel": csrmap.signals.index(
-                        "err_calc_amplitude_signal_out"
-                    ),
-                    "scopegen_adc_b_sel": csrmap.signals.index("logic_control_signal"),
-                    "scopegen_adc_b_q_sel": csrmap.signals.index("zero"),
-                }
-            )
-        else:
-            # display both demodulated error signals (if dual channel mode) OR: display
-            # demodulated error signal 1 + monitor signal
-            new.update(
-                {
-                    # "scopegen_adc_a_sel": csrmap.signals.index("fast_a_out_i"),
-                    "scopegen_adc_a_sel": csrmap.signals.index("err_calc_out_e"),
-                    "scopegen_adc_a_q_sel": csrmap.signals.index("fast_a_out_q"),
-                    "scopegen_adc_b_sel": csrmap.signals.index(
-                        "fast_b_out_i"
-                        if self.parameters.dual_channel.value
-                        else "fast_b_x"
-                    ),
-                    "scopegen_adc_b_q_sel": csrmap.signals.index(
-                        "fast_b_out_q" if self.parameters.dual_channel.value else "zero"
-                    ),
-                }
-            )
+        # The four Scope lanes have fixed meanings.  Lock and dual-channel state
+        # must not silently reroute a frame to unrelated signals.
+        new.update(_scopegen_selector_values())
 
         # filter out values that did not change
         new = dict(
@@ -494,14 +504,19 @@ class Registers:
     def write_kalman_targets(
             self,
             x_target: int,
-            f_target: int,
+            pid_error_target: int,
             time_uncertainty: int,
             power_threshold: int,
     ) -> None:
-        """Store Kalman-derived setpoints into the PL CSRs."""
+        """Store Kalman-derived setpoints into the PL CSRs.
+
+        ``kalman_targets_f_target_cmd`` is a legacy hardware name.  The value
+        written to it is the signed Q10 PID error derived from the filtered
+        timing deviation, not the Kalman time-rate state.
+        """
 
         self.write_csr("kalman_targets_x_target_cmd", x_target)
-        self.write_csr("kalman_targets_f_target_cmd", f_target)
+        self.write_csr("kalman_targets_f_target_cmd", pid_error_target)
         self.write_csr("kalman_targets_t_target_cmd", time_uncertainty)
         self.write_csr("kalman_targets_power_threshold_target_cmd", power_threshold)
 

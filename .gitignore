@@ -12,6 +12,7 @@ __pycache__
 
 .mypy_cache
 .vscode
+.idea/
 linien.egg-info
 linien_server.egg-info
 fpga_build
@@ -24,6 +25,16 @@ VERSION
 .tmp_migen_test/
 backups/
 .tmp_test_appdirs/
+.tmp_*
+/tmp/
+/outputs/
+/gateware/*build*/
+*.dcp
+*.fig
+*.log
+/scope_contiguous_*_plot.png
+/stable_v1_plot.png
+/python3-*.deb
 tmp/matplotlib-cache/
 tmp/mplconfig/
 

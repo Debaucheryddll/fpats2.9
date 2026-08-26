@@ -274,7 +274,7 @@ p, li { white-space: pre-wrap; }
            <item row="2" column="0">
             <widget class="QLabel" name="label_amplitude_a">
              <property name="text">
-              <string>Amplitude A (Vpp):</string>
+              <string>Amplitude A:</string>
              </property>
             </widget>
            </item>
@@ -288,7 +288,7 @@ p, li { white-space: pre-wrap; }
            <item row="4" column="0">
             <widget class="QLabel" name="label_amplitude_b">
              <property name="text">
-              <string>Amplitude B (Vpp):</string>
+              <string>Amplitude B:</string>
              </property>
             </widget>
            </item>
@@ -302,7 +302,7 @@ p, li { white-space: pre-wrap; }
            <item row="5" column="0">
             <widget class="QLabel" name="label_amplitude_sum">
              <property name="text">
-              <string>Amplitude A+B (Vpp):</string>
+              <string>Amplitude A+B:</string>
              </property>
             </widget>
            </item>
@@ -598,10 +598,20 @@ p, li { white-space: pre-wrap; }
         <item>
          <widget class="QCheckBox" name="powerSamplingCheckBox">
           <property name="toolTip">
-           <string>Start or stop independent Power A/B CSV sampling at 20 Hz.</string>
+           <string>Save the five most recently displayed complete Scope frames as separate CSV files.</string>
           </property>
           <property name="text">
-           <string>Record Power A/B samples (20 Hz)</string>
+           <string>Save latest 5 Scope frames</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="continuousCaptureButton">
+          <property name="toolTip">
+           <string>Capture and save one hardware-contiguous 81920-point Scope record.</string>
+          </property>
+          <property name="text">
+           <string>Capture continuous 81920 points</string>
           </property>
          </widget>
         </item>

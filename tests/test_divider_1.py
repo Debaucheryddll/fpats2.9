@@ -66,3 +66,45 @@ def test_pipelined_float_divider_dynamic():
             assert abs(out - exp) < max_err
 
     run_simulation(tb, bench_process(), vcd_name=f"pipelined_float{fractional_bits}_divider.vcd")
+
+
+def test_back_to_back_results_keep_their_own_sign():
+    fractional_bits = 4
+    dut = PipelinedFloatDivider(
+        width_num=12,
+        width_den=12,
+        fractional_bits=fractional_bits,
+    )
+    vectors = [(9, 4), (-10, 4), (11, 4), (-12, 4), (13, 4)]
+    observed = []
+
+    def bench():
+        for numerator, denominator in vectors:
+            yield dut.num.eq(numerator)
+            yield dut.den.eq(denominator)
+            yield dut.start.eq(1)
+            yield
+
+        # Leave the live input positive.  A non-pipelined sign bit would then
+        # incorrectly make every older negative transaction positive.
+        yield dut.start.eq(0)
+        yield dut.num.eq(1)
+        yield dut.den.eq(1)
+
+        for _ in range(40):
+            if (yield dut.done):
+                observed.append((yield dut.quotient))
+            yield
+
+    run_simulation(dut, bench())
+
+    expected = []
+    for numerator, denominator in vectors:
+        magnitude = abs(numerator) * (1 << fractional_bits) // abs(denominator)
+        expected.append(
+            -magnitude
+            if (numerator < 0) ^ (denominator < 0)
+            else magnitude
+        )
+
+    assert observed == expected

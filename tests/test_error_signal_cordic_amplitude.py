@@ -40,9 +40,10 @@ def _install_misoc_csr_stub():
 _install_misoc_csr_stub()
 
 from gateware.logic.errorsignalcalculator_1 import (
-    ERROR_AMPLITUDE_THRESHOLD_VOLTS,
+    DEMOD_CORDIC_COMPENSATION_RAW,
+    ERROR_AMPLITUDE_THRESHOLD_COUNTS,
     ErrorSignalCalculator,
-    amplitude_voltage_to_cordic_raw,
+    amplitude_counts_to_cordic_raw,
 )
 
 
@@ -65,7 +66,7 @@ def test_exposes_amplitude_named_outputs_and_csrs():
     assert hasattr(dut, "csr_amplitude_signal_b_out")
 
 
-def test_exposes_independent_unity_gain_csrs():
+def test_gain_csrs_reset_with_demod_cordic_compensation():
     dut = ErrorSignalCalculator(width=WIDTH, fractional_bits=FRACTIONAL_BITS)
     result = {}
 
@@ -75,17 +76,17 @@ def test_exposes_independent_unity_gain_csrs():
 
     run_simulation(dut, bench())
 
-    assert result == {"gain_a": UNITY_GAIN, "gain_b": UNITY_GAIN}
+    assert result == {
+        "gain_a": DEMOD_CORDIC_COMPENSATION_RAW,
+        "gain_b": DEMOD_CORDIC_COMPENSATION_RAW,
+    }
 
 
-def test_error_gate_uses_calibrated_one_millivolt_threshold():
-    assert ERROR_AMPLITUDE_THRESHOLD_VOLTS == 0.001
-    assert (
-        amplitude_voltage_to_cordic_raw(
-            ERROR_AMPLITUDE_THRESHOLD_VOLTS, FRACTIONAL_BITS
-        )
-        == ERROR_AMPLITUDE_THRESHOLD_RAW
-    )
+def test_error_gate_uses_adc_equivalent_counts_threshold():
+    assert ERROR_AMPLITUDE_THRESHOLD_COUNTS == 3
+    assert amplitude_counts_to_cordic_raw(
+        ERROR_AMPLITUDE_THRESHOLD_COUNTS, FRACTIONAL_BITS
+    ) == round(3 * (1 << FRACTIONAL_BITS) * 1.646760258121 / 4)
 
 
 def _simulate_static(ia, qa, ib, qb, gain_a=UNITY_GAIN, gain_b=UNITY_GAIN):
@@ -134,12 +135,45 @@ def test_amplitude_is_quadrant_invariant():
     assert abs(result["error"]) <= 1
 
 
-def test_error_is_zero_when_either_channel_is_below_amplitude_threshold():
+def test_error_remains_valid_when_b_is_only_unconnected_channel_noise():
     result = _simulate_static(1_000_000, 0, 1_000, 0)
 
     assert result["amplitude_a"] > ERROR_AMPLITUDE_THRESHOLD_RAW
     assert result["amplitude_b"] < ERROR_AMPLITUDE_THRESHOLD_RAW
-    assert result["error"] == 0
+    assert result["error"] / (2**FRACTIONAL_BITS) > 0.99
+
+
+def test_error_returns_to_zero_outside_main_pulse_window():
+    dut = ErrorSignalCalculator(width=WIDTH, fractional_bits=FRACTIONAL_BITS)
+    result = {}
+
+    def bench():
+        yield dut.i_a.eq(1_000_000)
+        yield dut.q_a.eq(0)
+        yield dut.i_b.eq(1_000)
+        yield dut.q_b.eq(0)
+        yield dut.csr_amplitude_gain_a.storage.eq(UNITY_GAIN)
+        yield dut.csr_amplitude_gain_b.storage.eq(UNITY_GAIN)
+        yield dut.csr_main_pulse_window_cycles.storage.eq(128)
+        result["peak"] = 0
+        for _ in range(SETTLE_CYCLES):
+            result["peak"] = max(result["peak"], (yield dut.out_e))
+            yield
+        result["before"] = yield dut.out_e
+
+        yield dut.i_a.eq(0)
+        yield dut.i_b.eq(0)
+        for _ in range(SETTLE_CYCLES):
+            yield
+        result["after"] = yield dut.out_e
+        result["valid"] = yield dut.error_input_valid
+
+    run_simulation(dut, bench())
+
+    assert result["peak"] / (2**FRACTIONAL_BITS) > 0.99
+    assert result["before"] == 0
+    assert result["after"] == 0
+    assert result["valid"] == 0
 
 
 def test_full_scale_iq_does_not_overflow_magnitude():

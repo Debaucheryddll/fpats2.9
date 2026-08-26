@@ -22,7 +22,7 @@ from math import log
 import linien_gui
 import numpy as np
 from linien_client.device import add_device, load_device, update_device
-from linien_gui.amplitude_display import format_amplitude_value
+from linien_gui.amplitude_display import format_amplitude_sum, format_amplitude_value
 from linien_gui.config import N_COLORS, UI_PATH, Color
 from linien_gui.ui.right_panel import RightPanel
 from linien_gui.ui.spin_box import CustomDoubleSpinBox
@@ -76,6 +76,7 @@ class MainWindow(QtWidgets.QMainWindow):
     newVersionAvailableLabel: QtWidgets.QLabel
     PIDParameterOptimizationButton: QtWidgets.QPushButton
     powerSamplingCheckBox: QtWidgets.QCheckBox
+    continuousCaptureButton: QtWidgets.QPushButton
     settingsToolbox: QtWidgets.QToolBox
     generalPanel: QtWidgets.QWidget
     modSpectroscopyPanel: QtWidgets.QWidget
@@ -110,7 +111,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.parameters.lock.add_callback(self.change_sweep_control_visibility)
 
-        self.app.add_decoded_to_plot_callback(self.update_runtime_status)
+        self.parameters.acquisition_scalar_state.add_callback(
+            self.update_runtime_status
+        )
 
         self.settingsToolbox.setCurrentIndex(0)
 
@@ -212,8 +215,14 @@ class MainWindow(QtWidgets.QMainWindow):
             except KeyError:
                 logger.error("Unable to load device from file. Key doesn't exist.")
 
-    def update_runtime_status(self, to_plot) -> None:
-        if not to_plot:
+    def update_runtime_status(self, scalar_state) -> None:
+        if isinstance(scalar_state, (bytes, bytearray, memoryview)):
+            try:
+                scalar_state = pickle.loads(scalar_state)
+            except Exception:
+                logger.exception("Ignoring invalid acquisition scalar state")
+                return
+        if not isinstance(scalar_state, dict) or not scalar_state:
             return
 
         def _format_value(value, decimals=2):
@@ -246,19 +255,25 @@ class MainWindow(QtWidgets.QMainWindow):
             normalized_error = float(np.clip(normalized_error, -1.0, 1.0))
             return f"{normalized_error:.4f}"
 
-        error_signal = to_plot.get("error_signal")
-        amplitude_signal_a = to_plot.get("amplitude_signal_a")
-        amplitude_signal_b = to_plot.get("amplitude_signal_b")
-        amplitude_signal_sum = to_plot.get("amplitude_signal")
-        amplitude_sum_threshold = to_plot.get("amplitude_sum_threshold")
-        kalman_running = to_plot.get("kalman_running")
-        kalman_measurement_mode = to_plot.get("kalman_measurement_mode")
-        kalman_input_time_offset_fs = to_plot.get("kalman_input_time_offset_fs")
-        kalman_estimated_time_offset_fs = to_plot.get("kalman_estimated_time_offset_fs")
-        kalman_time_uncertainty_fs = to_plot.get("kalman_time_uncertainty_fs")
-        scan_state = to_plot.get("scan_tracker_state")
-        scan_power_level = to_plot.get("scan_tracker_power_level")
-        pid_setpoint = to_plot.get("pid_setpoint")
+        error_signal = scalar_state.get("error_signal")
+        amplitude_signal_a = scalar_state.get("amplitude_signal_a")
+        amplitude_signal_b = scalar_state.get("amplitude_signal_b")
+        amplitude_signal_sum = scalar_state.get("amplitude_signal")
+        amplitude_sum_threshold = scalar_state.get("amplitude_sum_threshold")
+        kalman_running = scalar_state.get("kalman_running")
+        kalman_measurement_mode = scalar_state.get("kalman_measurement_mode")
+        kalman_input_time_offset_fs = scalar_state.get(
+            "kalman_input_time_offset_fs"
+        )
+        kalman_estimated_time_offset_fs = scalar_state.get(
+            "kalman_estimated_time_offset_fs"
+        )
+        kalman_time_uncertainty_fs = scalar_state.get(
+            "kalman_time_uncertainty_fs"
+        )
+        scan_state = scalar_state.get("scan_tracker_state")
+        scan_power_level = scalar_state.get("scan_tracker_power_level")
+        pid_setpoint = scalar_state.get("pid_setpoint")
 
         state_map = {
             0: "BROAD_SEARCH",
@@ -271,13 +286,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.errorValueLabel.setText(_format_normalized_error(error_signal))
         self.amplitudeAValueLabel.setText(
-            format_amplitude_value(amplitude_signal_a)
+            format_amplitude_value(amplitude_signal_a, "A")
         )
         self.amplitudeBValueLabel.setText(
-            format_amplitude_value(amplitude_signal_b)
+            format_amplitude_value(amplitude_signal_b, "B")
         )
         self.amplitudeSumValueLabel.setText(
-            format_amplitude_value(amplitude_signal_sum)
+            format_amplitude_sum(
+                amplitude_signal_a, amplitude_signal_b, amplitude_signal_sum
+            )
         )
         self.amplitudeSumThresholdValueLabel.setText(
             _format_value(amplitude_sum_threshold)

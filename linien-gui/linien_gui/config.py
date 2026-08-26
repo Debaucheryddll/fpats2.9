@@ -110,8 +110,9 @@ class Settings:
         self.plot_color_5 = Setting(start=DEFAULT_COLORS[5])
         self.plot_color_6 = Setting(start=DEFAULT_COLORS[6])
         self.plot_color_7 = Setting(start=DEFAULT_COLORS[7])
-        self.show_channel_a = Setting(start=True)
-        self.show_channel_b = Setting(start=True)
+        self.show_amplitude_a = Setting(start=True)
+        self.show_amplitude_b = Setting(start=True)
+        self.show_error_signal = Setting(start=True)
 
         # save changed settings to disk
         for _, setting in self:
@@ -135,7 +136,12 @@ def load_settings() -> Settings:
     try:
         with open(filename, "r") as f:
             data = json.load(f)
+            legacy_names = {
+                "show_channel_a": "show_amplitude_a",
+                "show_channel_b": "show_amplitude_b",
+            }
             for name, value in data.items():
+                name = legacy_names.get(name, name)
                 if name in settings.__dict__:
                     getattr(settings, name).value = value
     except FileNotFoundError:

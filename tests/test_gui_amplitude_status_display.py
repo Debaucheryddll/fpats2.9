@@ -62,17 +62,15 @@ def test_amplitude_formatter_uses_three_decimals_and_rejects_invalid_values():
         sys.modules.pop("linien_gui.voltage_calibration", None)
         sys.modules.pop("linien_gui", None)
 
-    assert module.format_amplitude_value(module.AMPLITUDE_COUNTS_PER_VOLT) == "1.000"
-    assert module.format_amplitude_value(0) == "0.000"
-    assert module.format_amplitude_value(1.5) == "0.000"
-    assert module.format_amplitude_value(1.999) == "0.000"
-    floor_counts = module.AMPLITUDE_COUNTS_PER_VOLT * 0.001
-    assert module.format_amplitude_value(floor_counts - 0.0001) == "0.000"
-    assert module.format_amplitude_value(floor_counts) == "0.001"
-    assert module.format_amplitude_value(None) == "-"
-    assert module.format_amplitude_value(float("nan")) == "-"
-    assert module.format_amplitude_value(-1) == "-"
-    assert module.format_amplitude_value("invalid") == "-"
+    assert module.format_amplitude_value(4096, "A") == "4096 counts / 1.000 Vpp"
+    assert module.format_amplitude_value(0, "B") == "0 counts / 0.000 Vpp"
+    assert module.format_amplitude_sum(4096, 2048, 6144) == (
+        "6144 counts / 1.500 Vpp eq."
+    )
+    assert module.format_amplitude_value(None, "A") == "-"
+    assert module.format_amplitude_value(float("nan"), "A") == "-"
+    assert module.format_amplitude_value(-1, "A") == "-"
+    assert module.format_amplitude_value("invalid", "A") == "-"
 
 
 def test_runtime_status_contains_only_active_amplitude_and_control_fields():
@@ -93,9 +91,9 @@ def test_runtime_status_contains_only_active_amplitude_and_control_fields():
         if text_node is not None:
             texts[name] = text_node.text
 
-    assert texts["label_amplitude_a"] == "Amplitude A (Vpp):"
-    assert texts["label_amplitude_b"] == "Amplitude B (Vpp):"
-    assert texts["label_amplitude_sum"] == "Amplitude A+B (Vpp):"
+    assert texts["label_amplitude_a"] == "Amplitude A:"
+    assert texts["label_amplitude_b"] == "Amplitude B:"
+    assert texts["label_amplitude_sum"] == "Amplitude A+B:"
     assert texts["label_kalman_running"] == "Kalman status:"
     assert texts["label_kalman_measurement_mode"] == "Kalman mode:"
     assert texts["label_kalman_input_time_offset"] == (
@@ -151,15 +149,17 @@ def test_main_window_reads_and_displays_scalar_amplitudes():
     source_path = GUI_ROOT / "linien_gui" / "ui" / "main_window.py"
     source = source_path.read_text(encoding="utf-8")
 
-    assert 'to_plot.get("amplitude_signal_a")' in source
-    assert 'to_plot.get("amplitude_signal_b")' in source
-    assert 'to_plot.get("amplitude_signal")' in source
-    assert 'to_plot.get("amplitude_sum_threshold")' in source
-    assert 'to_plot.get("kalman_running")' in source
-    assert 'to_plot.get("kalman_measurement_mode")' in source
-    assert 'to_plot.get("kalman_input_time_offset_fs")' in source
-    assert 'to_plot.get("kalman_estimated_time_offset_fs")' in source
-    assert 'to_plot.get("kalman_time_uncertainty_fs")' in source
+    assert "self.parameters.acquisition_scalar_state.add_callback(" in source
+    assert 'scalar_state.get("amplitude_signal_a")' in source
+    assert 'scalar_state.get("amplitude_signal_b")' in source
+    assert 'scalar_state.get("amplitude_signal")' in source
+    assert 'scalar_state.get("amplitude_sum_threshold")' in source
+    assert 'scalar_state.get("kalman_running")' in source
+    assert 'scalar_state.get("kalman_measurement_mode")' in source
+    assert '"kalman_input_time_offset_fs"' in source
+    assert '"kalman_estimated_time_offset_fs"' in source
+    assert '"kalman_time_uncertainty_fs"' in source
+    assert "pickle.loads(scalar_state)" in source
     assert "self.amplitudeAValueLabel.setText(" in source
     assert "self.amplitudeBValueLabel.setText(" in source
     assert "self.amplitudeSumValueLabel.setText(" in source
@@ -170,7 +170,8 @@ def test_main_window_reads_and_displays_scalar_amplitudes():
     assert "self.kalmanEstimatedTimeOffsetValueLabel.setText(" in source
     assert "self.kalmanTimeUncertaintyValueLabel.setText(" in source
     assert "_format_value(kalman_time_uncertainty_fs, decimals=5)" in source
-    assert source.count("format_amplitude_value(") >= 3
+    assert source.count("format_amplitude_value(") == 2
+    assert "format_amplitude_sum(" in source
 
 
 def test_gui_exposes_only_one_amplitude_sum_threshold_control():

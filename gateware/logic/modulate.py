@@ -38,7 +38,7 @@ class Demodulate(Module, AutoCSR):
         self.submodules.cordic = Cordic(
             width=width + 1,
             stages=width + 1,
-            guard=2,
+            guard=1,
             eval_mode="pipelined",
             cordic_mode="rotate",
             func_mode="circular",

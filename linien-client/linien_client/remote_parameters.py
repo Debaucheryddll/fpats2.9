@@ -15,11 +15,16 @@
 # You should have received a copy of the GNU General Public License
 # along with Linien.  If not, see <http://www.gnu.org/licenses/>.
 
+import logging
+from time import monotonic
 from typing import Any, Callable, Dict, Iterator, List, Tuple, Union
 
 from linien_common.communication import LinienControlService, pack, unpack
 from rpyc import async_
 from rpyc.core.async_ import AsyncResult
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG)
 
 
 
@@ -118,7 +123,19 @@ class RemoteParameters:
 
         # mimic functionality of `parameters.Parameters`:
         # 第一次完全同步，向服务器端请求所有参数的完整列表和初始值
-        all_parameters = self.remote.exposed_init_parameter_sync(self.uuid)
+        sync_started = monotonic()
+        all_parameters = list(self.remote.exposed_init_parameter_sync(self.uuid))
+        logger.info(
+            "CONN_PERF client parameter_sync count=%d elapsed_s=%.3f "
+            "use_cache=%s",
+            len(all_parameters),
+            monotonic() - sync_started,
+            use_cache,
+        )
+
+        proxy_build_started = monotonic()
+        cacheable_count = 0
+        cached_count = 0
         for name, value, can_be_cached, restorable, loggable, log in all_parameters:
             param = RemoteParameter(
                 parent=self,
@@ -129,11 +146,27 @@ class RemoteParameters:
                 log=log,
             )
             setattr(self, name, param)
+            if can_be_cached:
+                cacheable_count += 1
             if param.use_cache:
+                cached_count += 1
                 param.update_cache(value)
+        logger.info(
+            "CONN_PERF client parameter_proxy_build count=%d cacheable=%d "
+            "cached=%d elapsed_s=%.3f",
+            len(all_parameters),
+            cacheable_count,
+            cached_count,
+            monotonic() - proxy_build_started,
+        )
         self._attributes_locked = True
 
+        initial_poll_started = monotonic()
         self.check_for_changed_parameters()
+        logger.info(
+            "CONN_PERF client initial_change_poll_scheduled elapsed_s=%.3f",
+            monotonic() - initial_poll_started,
+        )
 
     def __iter__(self) -> Iterator[Tuple[str, "RemoteParameter"]]:
         for param_name, param in self.__dict__.items():
@@ -184,9 +217,16 @@ class RemoteParameters:
                 # This copies the list before clearing it below. Otherwise we just
                 # transmit an empty list in the async call
                 pending = pending[:]
+                register_started = monotonic()
                 self._async_listener_registering = async_(
                     self.remote.exposed_register_remote_listeners
                 )(self.uuid, pending)
+                logger.info(
+                    "CONN_PERF client listener_registration_queued count=%d "
+                    "elapsed_s=%.6f",
+                    len(pending),
+                    monotonic() - register_started,
+                )
                 self._listeners_pending_remote_registration.clear()
 
         if (

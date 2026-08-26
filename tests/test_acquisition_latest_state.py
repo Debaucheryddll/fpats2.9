@@ -222,9 +222,9 @@ class AcquisitionLatestStateTest(unittest.TestCase):
         self.assertIsNone(state)
         self.assertIsNone(uuid)
 
-    def test_amplitude_ab_record_interval_targets_twenty_hz(self):
-        self.assertEqual(AMPLITUDE_AB_RECORD_RATE_HZ, 20.0)
-        self.assertAlmostEqual(AMPLITUDE_AB_RECORD_INTERVAL_S, 1.0 / 20.0)
+    def test_amplitude_ab_record_interval_targets_fifty_hz(self):
+        self.assertEqual(AMPLITUDE_AB_RECORD_RATE_HZ, 50.0)
+        self.assertAlmostEqual(AMPLITUDE_AB_RECORD_INTERVAL_S, 1.0 / 50.0)
 
     def test_amplitude_ab_record_uses_first_valid_sample_as_time_zero(self):
         service = make_service_with_latest_state()

@@ -48,9 +48,9 @@
       <item>
        <layout class="QHBoxLayout" name="channelDisplayLayout">
         <item>
-         <widget class="QCheckBox" name="showChannelACheckBox">
+         <widget class="QCheckBox" name="showAmplitudeACheckBox">
           <property name="text">
-           <string>Show A channel</string>
+           <string>Show Amplitude A</string>
           </property>
           <property name="checked">
            <bool>true</bool>
@@ -58,9 +58,19 @@
          </widget>
         </item>
         <item>
-         <widget class="QCheckBox" name="showChannelBCheckBox">
+         <widget class="QCheckBox" name="showAmplitudeBCheckBox">
           <property name="text">
-           <string>Show B channel</string>
+           <string>Show Amplitude B</string>
+          </property>
+          <property name="checked">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QCheckBox" name="showErrorSignalCheckBox">
+          <property name="text">
+           <string>Show Error Signal</string>
           </property>
           <property name="checked">
            <bool>true</bool>
@@ -146,7 +156,7 @@
         <item>
          <widget class="QLabel" name="colorLabel0">
           <property name="text">
-           <string>(Combined) Error Signal</string>
+          <string>Error Signal</string>
           </property>
          </widget>
         </item>
@@ -273,7 +283,7 @@
         <item>
          <widget class="QLabel" name="colorLabel4">
           <property name="text">
-           <string>Error Signal 1</string>
+          <string>Amplitude A</string>
           </property>
          </widget>
         </item>
@@ -335,7 +345,7 @@
         <item>
          <widget class="QLabel" name="colorLabel6">
           <property name="text">
-           <string>Error Signal 2</string>
+          <string>Amplitude B</string>
           </property>
          </widget>
         </item>

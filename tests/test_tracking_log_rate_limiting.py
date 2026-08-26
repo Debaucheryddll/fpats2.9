@@ -91,14 +91,14 @@ class FakeTrackerRegisters:
 def make_kalman_params():
     return {
         "dt": 0.01,
-        "process_noise_std_t": 0.003,
-        "process_noise_std_f": 0.05,
-        "process_noise_std_drift": 0.3,
-        "base_measurement_noise_std": 1e-2,
-        "fade_measurement_noise_std": 0.3,
+        "process_noise_std_t": 0.05,
+        "process_noise_std_f": 5.0,
+        "process_noise_std_drift": 50.0,
+        "base_measurement_noise_std": 1.2,
+        "fade_measurement_noise_std": 36.0,
         "power_threshold": 1.0,
         "initial_state": [0.0, 0.0, 0.0],
-        "initial_covariance_diag": [0.0004, 0.04, 1.0],
+        "initial_covariance_diag": [4.0, 25.0, 2500.0],
     }
 
 
@@ -217,4 +217,3 @@ class KalmanLoggingFrequencyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

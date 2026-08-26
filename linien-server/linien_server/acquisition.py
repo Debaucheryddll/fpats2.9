@@ -17,9 +17,12 @@
 
 import csv
 import logging
+import mmap
+import os
 import pickle
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
+from enum import Enum
 from math import sqrt
 from pathlib import Path
 from random import random
@@ -28,7 +31,16 @@ from time import monotonic, sleep
 from typing import Any, Optional
 
 import numpy as np
-from linien_common.common import DECIMATION, MAX_N_POINTS, MHz
+from linien_common.common import (
+    CONTIGUOUS_CAPTURE_POINTS,
+    DECIMATION,
+    DISPLAY_FRAME_POINTS,
+    ERROR_SIGNAL_Q10_FRACTIONAL_BITS,
+    MHz,
+    RAW_PSD_POINTS,
+    SCOPE_BUFFER_POINTS,
+    SCOPE_CLOCK_HZ,
+)
 from linien_common.config import ACQUISITION_PORT
 from linien_server import csrmap
 from linien_server.csr import PythonCSR
@@ -36,7 +48,10 @@ from linien_server.performance_stats import (
     PERFORMANCE_STATS_ENABLED,
     PerformanceStatsLogger,
 )
-from linien_server.tracking.fixed_point_utils import FixedPointConverter
+from linien_server.tracking.fixed_point_utils import (
+    CORDIC_MAGNITUDE_TO_INPUT_SCALE,
+    FixedPointConverter,
+)
 from pyrp3.board import RedPitaya  # type: ignore
 from pyrp3.instrument import TriggerSource  # type: ignore
 from rpyc import Service
@@ -45,7 +60,25 @@ from rpyc.utils.server import ThreadedServer
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
-SIGNAL_FRAC_BITS = 10
+SIGNAL_FRAC_BITS = ERROR_SIGNAL_Q10_FRACTIONAL_BITS
+SCOPE_STORAGE_BITS = 14
+SCOPE_STORAGE_MASK = (1 << SCOPE_STORAGE_BITS) - 1
+SCOPE_STORAGE_SIGN_BIT = 1 << (SCOPE_STORAGE_BITS - 1)
+SCOPE_SIGNAL_BITS = 25
+SCOPE_AMPLITUDE_SHIFT = SCOPE_SIGNAL_BITS - SCOPE_STORAGE_BITS
+SCOPE_AMPLITUDE_BUFFER_OFFSET = 0x10000
+SCOPE_ERROR_BUFFER_OFFSET = 0x20000
+# pyrp3's /dev/mem-backed Scope reader is stable with the legacy 4096-word
+# transfer size.  A single 16384-word request can cross a native mapping limit
+# and terminate the ARM process with SIGBUS before Python can raise an exception.
+SCOPE_READ_CHUNK_POINTS = 4096
+SCOPE_TRIGGER_POLL_INTERVAL_S = 0.001
+SCOPE_TRIGGER_MIN_TIMEOUT_S = 0.25
+SCOPE_TRIGGER_TIMEOUT_MARGIN_S = 0.1
+SCOPE_TRIGGER_TIMEOUT_FACTOR = 2.0
+SCOPE_TRIGGER_MAX_ATTEMPTS = 3
+SCOPE_FAILURE_BACKOFF_S = 0.05
+SCOPE_MAX_DECIMATION_EXPONENT = 31
 DEMOD_IIR_NOISE_GATE_THRESHOLD = 32
 FAST_ADC_WIDTH = 14
 FAST_IQ_WIDTH = csrmap.csr["fast_a_out_i"][2]
@@ -56,7 +89,7 @@ FAST_IQ_RECORD_SETTLE_TIME = 1.0
 FAST_IQ_RECORD_TIME = 1.0
 FAST_IQ_RECORD_INTERVAL = 0.01
 AMPLITUDE_AB_RECORD_OUTPUT_DIR = Path("/data/testdata")
-AMPLITUDE_AB_RECORD_RATE_HZ = 20.0
+AMPLITUDE_AB_RECORD_RATE_HZ = 50.0
 AMPLITUDE_AB_RECORD_INTERVAL_S = 1.0 / AMPLITUDE_AB_RECORD_RATE_HZ
 AMPLITUDE_AB_RECORD_FIELDS = [
     "timestamp_utc",
@@ -66,11 +99,45 @@ AMPLITUDE_AB_RECORD_FIELDS = [
 ]
 CSR_MONITOR_RATE_HZ = 300.0
 CSR_MONITOR_INTERVAL_S = 1.0 / CSR_MONITOR_RATE_HZ
-CSR_MONITOR_IDLE_SLEEP_S = 0.001
+CONTIGUOUS_CAPTURE_PHYS_ADDR = 0x01000000
+CONTIGUOUS_CAPTURE_BYTES_PER_POINT = 8
+CONTIGUOUS_CAPTURE_TIMEOUT_S = 2.0
+
+
+class ScopeAcquisitionError(RuntimeError):
+    """Raised after all attempts to acquire one Scope frame have failed."""
+
+
+class ScopeAcquisitionTimeout(ScopeAcquisitionError):
+    """Raised when a software-triggered Scope capture does not complete."""
+
+
+class ScopeAcquisitionInterrupted(ScopeAcquisitionError):
+    """Raised when capture is interrupted by pause or shutdown."""
+
+
+class ScopeAcquisitionMode(str, Enum):
+    """Mutually exclusive Scope payload modes."""
+
+    DISPLAY = "display"
+    RAW_PSD = "raw_psd"
 
 
 def _csr_monitor_due(last_read: float, now: float) -> bool:
     return (now - last_read) + 1e-12 >= CSR_MONITOR_INTERVAL_S
+
+
+def _scope_capture_duration_s(point_count: int, decimation: int) -> float:
+    return (int(point_count) * int(decimation)) / SCOPE_CLOCK_HZ
+
+
+def _scope_capture_timeout_s(point_count: int, decimation: int) -> float:
+    expected_duration = _scope_capture_duration_s(point_count, decimation)
+    return max(
+        SCOPE_TRIGGER_MIN_TIMEOUT_S,
+        expected_duration * SCOPE_TRIGGER_TIMEOUT_FACTOR
+        + SCOPE_TRIGGER_TIMEOUT_MARGIN_S,
+    )
 
 
 def _to_signed(value: int, width: int) -> int:
@@ -112,6 +179,205 @@ def _get_signed_from_raw(name: str, raw_values: dict[str, int]) -> int | None:
     return _to_signed(int(raw_values[name]), csrmap.csr[name][2])
 
 
+def _decode_scope_lane(raw_values: np.ndarray, *, signed: bool) -> np.ndarray:
+    """Decode one 14-bit lane without applying the other lane's signedness."""
+
+    values = (raw_values & SCOPE_STORAGE_MASK).astype(np.int32)
+    if signed:
+        values[values >= SCOPE_STORAGE_SIGN_BIT] -= 1 << SCOPE_STORAGE_BITS
+        return values.astype(np.int16)
+    return values.astype(np.uint16)
+
+
+def _unpack_scope_pair(
+    raw_words: Any, *, low_signed: bool, high_signed: bool
+) -> tuple[np.ndarray, np.ndarray]:
+    """Unpack the fixed ``{2'b0, high, 2'b0, low}`` Scope word layout."""
+
+    words = np.asarray(raw_words, dtype=np.uint32).reshape(-1)
+    low = _decode_scope_lane(words, signed=low_signed)
+    high = _decode_scope_lane(words >> 16, signed=high_signed)
+    return low, high
+
+
+def _scope_amplitude_to_input_scale(scope_values: np.ndarray) -> np.ndarray:
+    """Restore an unsigned Scope amplitude to the server's input-I/Q scale."""
+
+    raw_25bit = np.asarray(scope_values, dtype=np.float64) * (
+        1 << SCOPE_AMPLITUDE_SHIFT
+    )
+    return (
+        raw_25bit
+        / (1 << SIGNAL_FRAC_BITS)
+        * CORDIC_MAGNITUDE_TO_INPUT_SCALE
+    )
+
+
+def _build_scope_display_frame(
+    channels: dict[str, np.ndarray],
+    *,
+    decimation: int,
+    sequence: int,
+    trigger_source: str,
+    timestamp_utc: str | None = None,
+) -> dict[str, Any]:
+    """Build the semantic 16384-point display-frame payload.
+
+    Error samples remain exact signed Q10 integers here.  The GUI will divide
+    them by 1024 in Stage 6, so the fractional information is never rounded or
+    discarded during transport.
+    """
+
+    required_channels = (
+        "amplitude_a",
+        "amplitude_b",
+        "error_signal_q10",
+        "auxiliary_signal",
+    )
+    missing = [name for name in required_channels if name not in channels]
+    if missing:
+        raise KeyError(f"missing Scope channels: {', '.join(missing)}")
+
+    channel_arrays = {
+        name: np.asarray(channels[name]) for name in required_channels
+    }
+    if any(values.ndim != 1 for values in channel_arrays.values()):
+        raise ValueError("Scope display channels must be one-dimensional")
+    lengths = {len(values) for values in channel_arrays.values()}
+    if lengths != {DISPLAY_FRAME_POINTS}:
+        raise ValueError(
+            "display frame must contain exactly "
+            f"{DISPLAY_FRAME_POINTS} samples in every channel"
+        )
+    if isinstance(decimation, bool) or not isinstance(
+        decimation, (int, np.integer)
+    ) or decimation < 1:
+        raise ValueError("decimation must be a positive integer")
+    decimation = int(decimation)
+
+    error_signal_q10 = np.asarray(
+        channel_arrays["error_signal_q10"], dtype=np.int16
+    )
+    auxiliary_signal = np.asarray(
+        channel_arrays["auxiliary_signal"], dtype=np.int16
+    )
+    if timestamp_utc is None:
+        timestamp_utc = datetime.now(timezone.utc).isoformat()
+
+    return {
+        "amplitude_signal_a": _scope_amplitude_to_input_scale(
+            channel_arrays["amplitude_a"]
+        ),
+        "amplitude_signal_b": _scope_amplitude_to_input_scale(
+            channel_arrays["amplitude_b"]
+        ),
+        "error_signal": error_signal_q10,
+        "auxiliary_signal": auxiliary_signal,
+        "frame_metadata": {
+            "frame_type": ScopeAcquisitionMode.DISPLAY.value,
+            "sequence": int(sequence),
+            "point_count": DISPLAY_FRAME_POINTS,
+            "decimation": decimation,
+            "sample_interval_s": decimation / SCOPE_CLOCK_HZ,
+            "trigger_source": str(trigger_source),
+            "timestamp_utc": timestamp_utc,
+            "error_fractional_bits": SIGNAL_FRAC_BITS,
+            "amplitude_storage_shift": SCOPE_AMPLITUDE_SHIFT,
+        },
+    }
+
+
+def _build_scope_raw_error_frame(
+    error_signal_q10: np.ndarray,
+    *,
+    decimation: int,
+    sequence: int,
+    trigger_source: str,
+    timestamp_utc: str | None = None,
+) -> dict[str, Any]:
+    """Build one semantic 16384-point raw/PSD error frame.
+
+    Samples remain exact signed Q10 storage integers.  Consumers recover the
+    represented decimal value by dividing by ``2**error_fractional_bits``.
+    """
+
+    values = np.asarray(error_signal_q10)
+    if values.ndim != 1 or len(values) != RAW_PSD_POINTS:
+        raise ValueError(
+            "raw/PSD frame must contain exactly "
+            f"{RAW_PSD_POINTS} one-dimensional error samples"
+        )
+    if isinstance(decimation, bool) or not isinstance(
+        decimation, (int, np.integer)
+    ):
+        raise ValueError("decimation must be a positive power of two")
+    decimation = int(decimation)
+    if decimation < 1 or decimation & (decimation - 1):
+        raise ValueError("decimation must be a positive power of two")
+    if timestamp_utc is None:
+        timestamp_utc = datetime.now(timezone.utc).isoformat()
+
+    return {
+        "error_signal_q10": values.astype(np.int16, copy=False),
+        "frame_metadata": {
+            "frame_type": ScopeAcquisitionMode.RAW_PSD.value,
+            "channel": "error_signal_q10",
+            "sequence": int(sequence),
+            "point_count": RAW_PSD_POINTS,
+            "decimation": decimation,
+            "sample_interval_s": decimation / SCOPE_CLOCK_HZ,
+            "trigger_source": str(trigger_source),
+            "timestamp_utc": timestamp_utc,
+            "error_fractional_bits": SIGNAL_FRAC_BITS,
+        },
+    }
+
+
+def _build_contiguous_scope_frame(
+    packed_words: np.ndarray,
+    *,
+    decimation: int,
+    timestamp_utc: str | None = None,
+) -> dict[str, Any]:
+    """Decode one hardware-guaranteed contiguous DDR capture."""
+
+    words = np.asarray(packed_words, dtype=np.uint64).reshape(-1)
+    if len(words) != CONTIGUOUS_CAPTURE_POINTS:
+        raise ValueError(
+            "contiguous capture must contain exactly "
+            f"{CONTIGUOUS_CAPTURE_POINTS} packed samples"
+        )
+    if timestamp_utc is None:
+        timestamp_utc = datetime.now(timezone.utc).isoformat()
+
+    amplitude_a = _decode_scope_lane(words, signed=False)
+    amplitude_b = _decode_scope_lane(words >> 16, signed=False)
+    error_signal_q10 = _decode_scope_lane(words >> 32, signed=True)
+    auxiliary_signal = _decode_scope_lane(words >> 48, signed=True)
+    return {
+        "amplitude_signal_a": _scope_amplitude_to_input_scale(amplitude_a),
+        "amplitude_signal_b": _scope_amplitude_to_input_scale(amplitude_b),
+        "error_signal": error_signal_q10,
+        "auxiliary_signal": auxiliary_signal,
+        "frame_metadata": {
+            "frame_type": "contiguous_capture",
+            "sequence": None,
+            "point_count": CONTIGUOUS_CAPTURE_POINTS,
+            "decimation": int(decimation),
+            "sample_interval_s": int(decimation) / SCOPE_CLOCK_HZ,
+            "capture_duration_s": (
+                CONTIGUOUS_CAPTURE_POINTS * int(decimation) / SCOPE_CLOCK_HZ
+            ),
+            "trigger_source": "software_start_ddr",
+            "timestamp_utc": timestamp_utc,
+            "error_fractional_bits": SIGNAL_FRAC_BITS,
+            "amplitude_storage_shift": SCOPE_AMPLITUDE_SHIFT,
+            "continuity_verified": True,
+            "storage": "reserved_ddr_hp0",
+        },
+    }
+
+
 class AcquisitionService(Service):
     def __init__(self) -> None:
         super(AcquisitionService, self).__init__()
@@ -121,6 +387,7 @@ class AcquisitionService(Service):
         self.red_pitaya = RedPitaya() # 实例化一个板子对象，是pyrp3库所提供的功能
         self.csr = PythonCSR(self.red_pitaya)
         self.csr_access_lock = Lock()
+        self.scope_operation_lock = Lock()
         self.csr_queue: list[tuple[str, int]] = []
         self.csr_iir_queue: list[tuple[str, list[float], list[float]]] = []
 
@@ -132,6 +399,15 @@ class AcquisitionService(Service):
         self.latest_state_version = 0
         self.latest_state_uuid: float | None = None
         self.latest_state_lock = Lock()
+        self.scope_acquisition_status_lock = Lock()
+        self.scope_acquisition_status: dict[str, Any] = {
+            "state": "starting",
+            "healthy": True,
+            "mode": ScopeAcquisitionMode.DISPLAY.value,
+            "consecutive_failures": 0,
+            "last_error": None,
+        }
+        self.scope_frame_sequence = 0
         self.power_ab_record_start_monotonic: float | None = None
         self.power_ab_record_path: Path | None = None
         self.power_ab_record_stop_event = Event()
@@ -149,18 +425,20 @@ class AcquisitionService(Service):
         self.exposed_set_sweep_speed(9)
 
         self.fetch_additional_signals = True
-        self.raw_acquisition_enabled = False
+        self.scope_mode_lock = Lock()
+        self.scope_acquisition_mode = ScopeAcquisitionMode.DISPLAY
+        self.scope_mode_generation = 0
         self.raw_acquisition_decimation = 0
 
         self.dual_channel = False
-        self.read_from_csr = True
 
         self.stop_event = Event()
         self.pause_event = Event()
         self.skip_next_data_event = Event()
         self.slow_data_cache: dict[str, int | float | None] = {}
         self.slow_data_dirty = True
-        self.program_acquisition_and_rearm()
+        self._scalar_monitor_enabled = True
+        self._last_csr_monitor_read = 0.0
 
         self.thread = Thread(
             target=self._acquisition_loop,
@@ -176,7 +454,6 @@ class AcquisitionService(Service):
     def _acquisition_loop(
         self, stop_event: Event, pause_event: Event, skip_next_data_event: Event
     ) -> None:
-        last_csr_monitor_read = 0.0
         while not stop_event.is_set():
             self.performance_stats.count("loop_iterations")
             had_csr_updates = False
@@ -197,56 +474,49 @@ class AcquisitionService(Service):
 
 
             if pause_event.is_set():
-                sleep(0.001)
+                stop_event.wait(SCOPE_TRIGGER_POLL_INTERVAL_S)
                 continue
 
-            if self.read_from_csr:
-                now = monotonic()
-                if not _csr_monitor_due(last_csr_monitor_read, now):
-                    sleep(CSR_MONITOR_IDLE_SLEEP_S)
-                    continue
-                last_csr_monitor_read = now
-                read_start = monotonic()
-                data = self.read_data()
-                self.performance_stats.duration(
-                    "read_data", monotonic() - read_start
-                )
-                is_raw = False
-            else:
-                # check that scope is triggered; copied from
-                # https://github.com/RedPitaya/RedPitaya/blob/14cca62dd58f29826ee89f4b28901602f5cdb1d8/api/src/oscilloscope.c#L115  # noqa: E501
-                if not (self.red_pitaya.scope.read(0x1 << 2) & 0x4) <= 0:
-                    sleep(0.001)
-                    continue
-
-                if self.raw_acquisition_enabled:
-                    data_raw = self.read_data_raw(
-                        0x10000,
-                        self.red_pitaya.scope.write_pointer_trigger,
-                        MAX_N_POINTS,
+            try:
+                with self.scope_operation_lock:
+                    if pause_event.is_set():
+                        raise ScopeAcquisitionInterrupted(
+                            "Scope acquisition paused before capture"
+                        )
+                    payload, is_raw = self._acquire_scope_payload(
+                        stop_event, pause_event
                     )
-                    is_raw = True
-                else:
-                    data = self.read_data()
-                    is_raw = False
+            except ScopeAcquisitionInterrupted:
+                continue
+            except ScopeAcquisitionError:
+                logger.exception(
+                    "Scope acquisition failed after %d attempts; thread remains active",
+                    SCOPE_TRIGGER_MAX_ATTEMPTS,
+                )
+                stop_event.wait(SCOPE_FAILURE_BACKOFF_S)
+                continue
+            except Exception as exc:
+                logger.exception(
+                    "Unexpected Scope acquisition error; thread remains active"
+                )
+                self._set_scope_acquisition_status(
+                    state="error",
+                    healthy=False,
+                    last_error=repr(exc),
+                )
+                stop_event.wait(SCOPE_FAILURE_BACKOFF_S)
+                continue
 
             if pause_event.is_set():
-                # it may seem strange that we check this here a second time. Reason:
-                # `read_data` takes some time and if in the mean time acquisition
-                # was paused, we do not want to send the data
                 continue
+
+            self._refresh_scalar_state_if_due()
 
             if skip_next_data_event.is_set():
                 skip_next_data_event.clear()
             else:
-                if self.read_from_csr and not self.raw_acquisition_enabled:
-                    self._update_latest_state(data)
-
                 pickle_start = monotonic()
-                if self.raw_acquisition_enabled:
-                    self.data = pickle.dumps(data_raw)
-                else:
-                    self.data = pickle.dumps(data)
+                self.data = pickle.dumps(payload)
                 self.performance_stats.duration(
                     "pickle_dumps", monotonic() - pickle_start
                 )
@@ -254,6 +524,73 @@ class AcquisitionService(Service):
                 self.data_hash = random()
                 self.performance_stats.count("published_data_updates")
                 self.performance_stats.flush_if_due()
+
+    def _set_scope_acquisition_status(self, **updates: Any) -> None:
+        with self.scope_acquisition_status_lock:
+            self.scope_acquisition_status.update(updates)
+
+    def _scope_mode_snapshot(
+        self,
+    ) -> tuple[ScopeAcquisitionMode, int, int]:
+        with self.scope_mode_lock:
+            return (
+                self.scope_acquisition_mode,
+                self.raw_acquisition_decimation,
+                self.scope_mode_generation,
+            )
+
+    def _acquire_scope_payload(
+        self, stop_event: Event, pause_event: Event
+    ) -> tuple[Any, bool]:
+        mode, raw_decimation_exponent, generation = self._scope_mode_snapshot()
+        if mode is ScopeAcquisitionMode.RAW_PSD:
+            decimation = 1 << raw_decimation_exponent
+            payload = self._acquire_scope_frame(
+                point_count=RAW_PSD_POINTS,
+                decimation=decimation,
+                raw=True,
+                stop_event=stop_event,
+                pause_event=pause_event,
+            )
+            is_raw = True
+        else:
+            payload = self._acquire_scope_frame(
+                point_count=DISPLAY_FRAME_POINTS,
+                decimation=DECIMATION,
+                raw=False,
+                stop_event=stop_event,
+                pause_event=pause_event,
+            )
+            is_raw = False
+
+        with self.scope_mode_lock:
+            if generation != self.scope_mode_generation:
+                raise ScopeAcquisitionInterrupted(
+                    "Scope acquisition mode changed before frame publication"
+                )
+        return payload, is_raw
+
+    def _refresh_scalar_state_if_due(self, now: float | None = None) -> bool:
+        """Refresh low-speed CSR state without coupling it to frame publication."""
+
+        if not getattr(self, "_scalar_monitor_enabled", False):
+            return False
+        if now is None:
+            now = monotonic()
+        if not _csr_monitor_due(self._last_csr_monitor_read, now):
+            return False
+
+        self._last_csr_monitor_read = now
+        read_start = monotonic()
+        try:
+            scalar_state = self.read_data()
+        except Exception:
+            logger.exception("Low-speed CSR state read failed; Scope frames continue")
+            return False
+
+        self._update_latest_state(scalar_state)
+        self.performance_stats.duration("read_data", monotonic() - read_start)
+        return True
 
     def _csr_get(self, key: str) -> int:
         with self.csr_access_lock:
@@ -336,7 +673,7 @@ class AcquisitionService(Service):
             self.power_ab_record_thread = None
         return self.exposed_get_amplitude_ab_recording_status()
 
-    # Backward-compatible RPC aliases. The GUI and standalone 20 Hz script will
+    # Backward-compatible RPC aliases. The GUI and standalone recorder script will
     # migrate to the amplitude names in their respective follow-up changes.
     def exposed_get_power_ab_recording_status(
         self,
@@ -402,10 +739,26 @@ class AcquisitionService(Service):
                     csv_file, fieldnames=AMPLITUDE_AB_RECORD_FIELDS
                 )
                 writer.writeheader()
+                next_sample_monotonic = monotonic()
                 while not stop_event.is_set():
                     if self._write_amplitude_ab_record_sample(writer, monotonic()):
                         csv_file.flush()
-                    stop_event.wait(AMPLITUDE_AB_RECORD_INTERVAL_S)
+                    # Schedule against an absolute deadline so CSV formatting and
+                    # flush time do not accumulate into the nominal 20 ms period.
+                    next_sample_monotonic += AMPLITUDE_AB_RECORD_INTERVAL_S
+                    now = monotonic()
+                    if next_sample_monotonic <= now:
+                        missed_intervals = (
+                            int(
+                                (now - next_sample_monotonic)
+                                / AMPLITUDE_AB_RECORD_INTERVAL_S
+                            )
+                            + 1
+                        )
+                        next_sample_monotonic += (
+                            missed_intervals * AMPLITUDE_AB_RECORD_INTERVAL_S
+                        )
+                    stop_event.wait(max(0.0, next_sample_monotonic - now))
                 if self._write_amplitude_ab_record_sample(writer, monotonic()):
                     csv_file.flush()
         except OSError:
@@ -477,65 +830,322 @@ class AcquisitionService(Service):
         # growth and per-sample append overhead.
         return data
 
-    def read_data_raw(
+    def _read_scope_words(
         self, offset: int, addr: int, data_length: int
-    ) -> tuple[Any, ...]:
-        max_data_length = 16383
-        if data_length + addr > max_data_length:
-            to_read_later = data_length + addr - max_data_length
-            data_length -= to_read_later
-        else:
-            to_read_later = 0
-        raw_data = self.red_pitaya.scope.reads(offset + (4 * addr), data_length).copy()
-        # raw data contains two signals:
-        #   2'h0,adc_b_rd,2'h0,adc_a_rd
-        #   i.e.: 2 zero bits, channel b (14 bit), 2 zero bits, channel a (14 bit)
-        # .copy() is required, because np.frombuffer returns a readonly array
-        # 原数据来源于scope模块，FPGA内存中的数据是32位整数的数组。每一个32位整数都像一个“集装箱”
-        # 里面并排打包了两个14位的ADC采样值（通道A和通道B），以及一些填充位，32位结构: {2'b0, adc_b[13:0], 2'b0, adc_a[13:0]}
-        # raw_data is an array of 32-bit ints. We cast it to 16 bit --> each original
-        # int is split into two ints
-        raw_data.dtype = np.int16
+    ) -> np.ndarray:
+        """Read Scope words in bounded transfers with circular ordering.
 
-        # sign bit is at position 14, but we have 16 bit ints
-        raw_data[raw_data >= 2**13] -= 2**14
+        A complete physical frame is always fetched as four fixed 4096-word
+        reads and only then rotated to ``addr``.  Keeping every pyrp3 transfer
+        inside the proven legacy size avoids native SIGBUS failures while the
+        returned semantic frame remains 16384 points long.
+        """
 
-        # order is such that we have first the signal a then signal b
-        # 将交错排列的数据分离成两个独立的通道
-        signals = tuple(raw_data[signal_idx::2] for signal_idx in (0, 1))
+        if isinstance(data_length, bool) or not isinstance(
+            data_length, (int, np.integer)
+        ):
+            raise TypeError("Scope read length must be an integer")
+        data_length = int(data_length)
+        if not 0 <= data_length <= SCOPE_BUFFER_POINTS:
+            raise ValueError(
+                f"Scope read length must be between 0 and {SCOPE_BUFFER_POINTS}"
+            )
+        if data_length == 0:
+            return np.empty(0, dtype=np.uint32)
 
-        if to_read_later > 0:
-            additional_raw_data = self.read_data_raw(offset, 0, to_read_later)
-            signals = tuple(
-                np.append(signals[signal_idx], additional_raw_data[signal_idx])
-                for signal_idx in (0, 1)
+        start = int(addr) % SCOPE_BUFFER_POINTS
+
+        def read_chunk(chunk_start: int, chunk_length: int) -> np.ndarray:
+            raw_chunk = self.red_pitaya.scope.reads(
+                offset + (4 * chunk_start), chunk_length
+            )
+            chunk = np.asarray(raw_chunk, dtype=np.uint32).reshape(-1).copy()
+            if chunk.size != chunk_length:
+                raise IOError(
+                    "Scope returned "
+                    f"{chunk.size} words for a {chunk_length}-word read"
+                )
+            return chunk
+
+        if data_length == SCOPE_BUFFER_POINTS:
+            physical_chunks = [
+                read_chunk(chunk_start, SCOPE_READ_CHUNK_POINTS)
+                for chunk_start in range(
+                    0, SCOPE_BUFFER_POINTS, SCOPE_READ_CHUNK_POINTS
+                )
+            ]
+            physical_frame = np.concatenate(physical_chunks)
+            if start == 0:
+                return physical_frame
+            return np.concatenate(
+                (physical_frame[start:], physical_frame[:start])
             )
 
-        return signals
+        chunks = []
+        consumed = 0
+        while consumed < data_length:
+            chunk_start = (start + consumed) % SCOPE_BUFFER_POINTS
+            chunk_length = min(
+                SCOPE_READ_CHUNK_POINTS,
+                data_length - consumed,
+                SCOPE_BUFFER_POINTS - chunk_start,
+            )
+            chunks.append(read_chunk(chunk_start, chunk_length))
+            consumed += chunk_length
 
-    def program_acquisition_and_rearm(self, trigger_delay=16384):
-        # 为下一次数据采集动态地配置FPGA的硬件参数，这部分代码根据系统当前的三种不同工作状态
-        # # 智能地设置FPGA示波器（ScopeGen）的数据抽取率，三种情况如下：
-        # 情况一：if not self.locked: (未锁定 / 扫描模式)
-        # 配置: data_decimation的值是根据扫描速度(self.sweep_speed)动态计算出来的。
-        # 目的: 这是一个自适应设计。当扫描速度很快时，需要一个较高的抽取率（较低的采样率），以确保一次完整的扫描能够被完整地记录在ScopeGen有限的内存中。
-        # 当扫描速度很慢时，则使用较低的抽取率（较高的采样率），以获得更高分辨率的光谱数据
-        # 情况二： elif self.raw_acquisition_enabled: (原始采集模式)
-        # 配置: data_decimation的值直接由self.raw_acquisition_decimation这个参数决定。
-        # 目的: 这个模式是专门为PSD噪声分析设计的。PSDAcquisition模块会轮流设置不同的抽取率，以便在不同的频率范围内测量噪声谱，这个分支就是执行PSDAcquisition模块下达的配置指令
-        # 情况三： else: (已锁定模式)
-        # 配置: data_decimation被固定为1。
-        # 代表不进行任何抽取，即以FPGA能达到的最高采样率进行数据采集。这在锁定状态下非常有用，因为它提供了最高的时间分辨率，让您可以精细地观察和分析反馈环路的动态性能和高频噪声。
-        """Program the acquisition settings and rearm acquisition."""
-        if self.raw_acquisition_enabled:
-            self.red_pitaya.scope.data_decimation = 1
-            self.red_pitaya.scope.trigger_delay = int(trigger_delay / DECIMATION) - 1
-        else:
-            target_decimation = 1
-            self.red_pitaya.scope.data_decimation = target_decimation
-            self.red_pitaya.scope.trigger_delay = int(trigger_delay / DECIMATION) - 1
+        return chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
 
-        self.red_pitaya.scope.rearm(trigger_source=TriggerSource.ext_posedge)
+    def read_scope_frame_channels(
+        self, addr: int, data_length: int = DISPLAY_FRAME_POINTS
+    ) -> dict[str, np.ndarray]:
+        """Read and decode all four semantic ScopeGen channels."""
+
+        amplitude_words = self._read_scope_words(
+            SCOPE_AMPLITUDE_BUFFER_OFFSET, addr, data_length
+        )
+        error_words = self._read_scope_words(
+            SCOPE_ERROR_BUFFER_OFFSET, addr, data_length
+        )
+        amplitude_a, amplitude_b = _unpack_scope_pair(
+            amplitude_words, low_signed=False, high_signed=False
+        )
+        error_signal_q10, auxiliary_signal = _unpack_scope_pair(
+            error_words, low_signed=True, high_signed=True
+        )
+        return {
+            "amplitude_a": amplitude_a,
+            "amplitude_b": amplitude_b,
+            "error_signal_q10": error_signal_q10,
+            "auxiliary_signal": auxiliary_signal,
+        }
+
+    def read_scope_display_frame(
+        self,
+        addr: int,
+        *,
+        decimation: int,
+        sequence: int,
+        trigger_source: str,
+        timestamp_utc: str | None = None,
+    ) -> dict[str, Any]:
+        """Read one 16384-point frame and attach display metadata."""
+
+        channels = self.read_scope_frame_channels(
+            addr, data_length=DISPLAY_FRAME_POINTS
+        )
+        return _build_scope_display_frame(
+            channels,
+            decimation=decimation,
+            sequence=sequence,
+            trigger_source=trigger_source,
+            timestamp_utc=timestamp_utc,
+        )
+
+    def read_scope_raw_error_frame(
+        self,
+        addr: int,
+        *,
+        decimation: int,
+        sequence: int,
+        trigger_source: str,
+        timestamp_utc: str | None = None,
+    ) -> dict[str, Any]:
+        """Read the semantic Q10 error lane for one complete raw/PSD frame."""
+
+        error_words = self._read_scope_words(
+            SCOPE_ERROR_BUFFER_OFFSET, addr, RAW_PSD_POINTS
+        )
+        error_signal_q10, _auxiliary_signal = _unpack_scope_pair(
+            error_words, low_signed=True, high_signed=True
+        )
+        return _build_scope_raw_error_frame(
+            error_signal_q10,
+            decimation=decimation,
+            sequence=sequence,
+            trigger_source=trigger_source,
+            timestamp_utc=timestamp_utc,
+        )
+
+    def _reset_scope_writer(self) -> None:
+        """Return the Scope writer and trigger selector to an idle state."""
+
+        scope = self.red_pitaya.scope
+        scope.reset_writestate_machine(v=True)
+        scope.arm_trigger(v=False)
+        scope.trigger_source = TriggerSource.none
+        scope.reset_writestate_machine(v=False)
+
+    def program_acquisition_and_rearm(
+        self,
+        point_count: int = DISPLAY_FRAME_POINTS,
+        decimation: int = DECIMATION,
+    ) -> None:
+        """Configure, arm, and issue one immediate software trigger.
+
+        ``pyrp3.Scope.rearm`` is intentionally not used because pyrp3 2.1.0
+        overwrites ``trigger_delay`` with the physical 16384-point depth.
+        """
+
+        point_count = int(point_count)
+        decimation = int(decimation)
+        if not 1 <= point_count <= SCOPE_BUFFER_POINTS:
+            raise ValueError(
+                f"point_count must be between 1 and {SCOPE_BUFFER_POINTS}"
+            )
+        if decimation < 1 or decimation & (decimation - 1):
+            raise ValueError("decimation must be a positive power of two")
+
+        scope = self.red_pitaya.scope
+        self._reset_scope_writer()
+        scope.data_decimation = decimation
+        scope.trigger_delay = point_count - 1
+        scope.average = True
+        scope.arm_trigger(v=True)
+        scope.trigger_source = TriggerSource.immediately
+
+    def _wait_for_scope_completion(
+        self,
+        *,
+        point_count: int,
+        decimation: int,
+        timeout_s: float,
+        stop_event: Event,
+        pause_event: Event,
+    ) -> None:
+        started = monotonic()
+        deadline = started + float(timeout_s)
+        earliest_completion = started + _scope_capture_duration_s(
+            point_count, decimation
+        )
+        last_trigger_source: int | None = None
+
+        while True:
+            if stop_event.is_set() or pause_event.is_set():
+                raise ScopeAcquisitionInterrupted(
+                    "Scope acquisition interrupted by pause or shutdown"
+                )
+
+            last_trigger_source = int(self.red_pitaya.scope.trigger_source)
+            now = monotonic()
+            self._refresh_scalar_state_if_due(now)
+            if (
+                last_trigger_source == int(TriggerSource.none)
+                and now >= earliest_completion
+            ):
+                return
+            if now >= deadline:
+                raise ScopeAcquisitionTimeout(
+                    "Scope software trigger timed out: "
+                    f"points={point_count}, decimation={decimation}, "
+                    f"timeout_s={timeout_s:.6f}, "
+                    f"trigger_source={last_trigger_source}"
+                )
+
+            sleep(min(SCOPE_TRIGGER_POLL_INTERVAL_S, max(0.0, deadline - now)))
+
+    def _acquire_scope_frame(
+        self,
+        *,
+        point_count: int,
+        decimation: int,
+        raw: bool,
+        stop_event: Event,
+        pause_event: Event,
+        timeout_s: float | None = None,
+    ) -> Any:
+        if timeout_s is None:
+            timeout_s = _scope_capture_timeout_s(point_count, decimation)
+
+        last_timeout: ScopeAcquisitionTimeout | None = None
+        for attempt in range(1, SCOPE_TRIGGER_MAX_ATTEMPTS + 1):
+            try:
+                self._set_scope_acquisition_status(
+                    state="capturing",
+                    healthy=True,
+                    mode=(
+                        ScopeAcquisitionMode.RAW_PSD.value
+                        if raw
+                        else ScopeAcquisitionMode.DISPLAY.value
+                    ),
+                    attempt=attempt,
+                    point_count=point_count,
+                    decimation=decimation,
+                    trigger_source="software_immediate",
+                    last_error=None,
+                )
+                self.program_acquisition_and_rearm(point_count, decimation)
+                self._wait_for_scope_completion(
+                    point_count=point_count,
+                    decimation=decimation,
+                    timeout_s=timeout_s,
+                    stop_event=stop_event,
+                    pause_event=pause_event,
+                )
+                if stop_event.is_set() or pause_event.is_set():
+                    raise ScopeAcquisitionInterrupted(
+                        "Scope acquisition interrupted before frame read"
+                    )
+
+                write_pointer = int(
+                    self.red_pitaya.scope.write_pointer_trigger
+                )
+                if raw:
+                    payload = self.read_scope_raw_error_frame(
+                        write_pointer,
+                        decimation=decimation,
+                        sequence=self.scope_frame_sequence,
+                        trigger_source="software_immediate",
+                    )
+                else:
+                    payload = self.read_scope_display_frame(
+                        write_pointer,
+                        decimation=decimation,
+                        sequence=self.scope_frame_sequence,
+                        trigger_source="software_immediate",
+                    )
+                self.scope_frame_sequence += 1
+
+                self._set_scope_acquisition_status(
+                    state="ready",
+                    healthy=True,
+                    attempt=attempt,
+                    consecutive_failures=0,
+                    last_error=None,
+                    last_write_pointer=write_pointer,
+                )
+                return payload
+            except ScopeAcquisitionInterrupted:
+                self._reset_scope_writer()
+                self._set_scope_acquisition_status(
+                    state="paused" if pause_event.is_set() else "stopped",
+                    healthy=True,
+                )
+                raise
+            except ScopeAcquisitionTimeout as exc:
+                last_timeout = exc
+                logger.warning(
+                    "Scope software-trigger attempt %d/%d timed out: %s",
+                    attempt,
+                    SCOPE_TRIGGER_MAX_ATTEMPTS,
+                    exc,
+                )
+                self._set_scope_acquisition_status(
+                    state=(
+                        "retrying"
+                        if attempt < SCOPE_TRIGGER_MAX_ATTEMPTS
+                        else "error"
+                    ),
+                    healthy=False,
+                    attempt=attempt,
+                    consecutive_failures=attempt,
+                    last_error=str(exc),
+                )
+                self._reset_scope_writer()
+
+        raise ScopeAcquisitionError(
+            "Scope software trigger failed after "
+            f"{SCOPE_TRIGGER_MAX_ATTEMPTS} attempts"
+        ) from last_timeout
 
     def _fast_a_iq_record_is_current(self, generation: int) -> bool:
         with self.fast_a_iq_record_lock:
@@ -756,6 +1366,127 @@ class AcquisitionService(Service):
         except Exception:
             logger.exception("Failed to record fast_a_out_i/q")
 
+    def exposed_get_scope_acquisition_status(self) -> dict[str, Any]:
+        with self.scope_acquisition_status_lock:
+            return dict(self.scope_acquisition_status)
+
+    def _read_contiguous_capture_ddr(self) -> np.ndarray:
+        byte_count = (
+            CONTIGUOUS_CAPTURE_POINTS * CONTIGUOUS_CAPTURE_BYTES_PER_POINT
+        )
+        fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
+        try:
+            mapping = mmap.mmap(
+                fd,
+                byte_count,
+                flags=mmap.MAP_SHARED,
+                prot=mmap.PROT_READ,
+                offset=CONTIGUOUS_CAPTURE_PHYS_ADDR,
+            )
+            try:
+                return np.frombuffer(mapping, dtype="<u8").copy()
+            finally:
+                mapping.close()
+        finally:
+            os.close(fd)
+
+    def exposed_capture_contiguous_scope(self) -> bytes:
+        """Capture and return exactly 81920 sample-contiguous points.
+
+        The control service pauses the normal BRAM acquisition before calling
+        this method.  The hardware's accepted/written counters plus overflow
+        and AXI response bits form the continuity contract.
+        """
+
+        required_csrs = (
+            "continuous_capture_base_address",
+            "continuous_capture_sample_count",
+            "continuous_capture_start",
+            "continuous_capture_status",
+            "continuous_capture_samples_accepted",
+            "continuous_capture_samples_written",
+        )
+        missing = [name for name in required_csrs if not _has_csr(name)]
+        if missing:
+            raise RuntimeError(
+                "FPGA image does not support contiguous capture: "
+                + ", ".join(missing)
+            )
+        if not self.pause_event.is_set():
+            raise RuntimeError(
+                "normal Scope acquisition must be paused for contiguous capture"
+            )
+
+        with self.scope_operation_lock:
+            # The interrupted normal acquisition resets the legacy writer and
+            # therefore the shared decimator.  Configure it without rearming,
+            # then allow ample time for the averaging pipeline to settle.
+            self._reset_scope_writer()
+            self.red_pitaya.scope.data_decimation = DECIMATION
+            self.red_pitaya.scope.average = True
+            sleep(max(0.001, (4 * DECIMATION) / SCOPE_CLOCK_HZ))
+
+            with self.csr_access_lock:
+                self.csr.set(
+                    "continuous_capture_base_address",
+                    CONTIGUOUS_CAPTURE_PHYS_ADDR,
+                )
+                self.csr.set(
+                    "continuous_capture_sample_count",
+                    CONTIGUOUS_CAPTURE_POINTS,
+                )
+                self.csr.set("continuous_capture_start", 1)
+
+            deadline = monotonic() + CONTIGUOUS_CAPTURE_TIMEOUT_S
+            status = 0
+            while monotonic() < deadline:
+                status = self._csr_get("continuous_capture_status")
+                if status & 0b00010:
+                    break
+                sleep(SCOPE_TRIGGER_POLL_INTERVAL_S)
+            else:
+                accepted = self._csr_get(
+                    "continuous_capture_samples_accepted"
+                )
+                written = self._csr_get("continuous_capture_samples_written")
+                raise ScopeAcquisitionTimeout(
+                    "contiguous DDR capture timed out: "
+                    f"status=0x{status:02x}, accepted={accepted}, "
+                    f"written={written}"
+                )
+
+            accepted = self._csr_get("continuous_capture_samples_accepted")
+            written = self._csr_get("continuous_capture_samples_written")
+            overflow = bool(status & 0b00100)
+            axi_error = bool(status & 0b01000)
+            busy = bool(status & 0b00001)
+            if (
+                busy
+                or overflow
+                or axi_error
+                or accepted != CONTIGUOUS_CAPTURE_POINTS
+                or written != CONTIGUOUS_CAPTURE_POINTS
+            ):
+                raise ScopeAcquisitionError(
+                    "contiguous DDR capture integrity check failed: "
+                    f"status=0x{status:02x}, accepted={accepted}, "
+                    f"written={written}"
+                )
+
+            frame = _build_contiguous_scope_frame(
+                self._read_contiguous_capture_ddr(),
+                decimation=DECIMATION,
+            )
+            frame["frame_metadata"].update(
+                {
+                    "samples_accepted": accepted,
+                    "samples_written": written,
+                    "fifo_overflow": overflow,
+                    "axi_error": axi_error,
+                }
+            )
+            return pickle.dumps(frame, protocol=pickle.HIGHEST_PROTOCOL)
+
     def exposed_return_data(self, last_hash: Optional[float]) -> tuple[
         bool,
         float | None,
@@ -831,8 +1562,48 @@ class AcquisitionService(Service):
         self.fetch_additional_signals = fetch
 
     def exposed_set_raw_acquisition(self, enabled: bool, decimation: int) -> None:
-        self.raw_acquisition_enabled = enabled
-        self.raw_acquisition_decimation = decimation
+        if not isinstance(enabled, (bool, np.bool_)):
+            raise TypeError("raw acquisition enabled flag must be boolean")
+        if isinstance(decimation, bool) or not isinstance(
+            decimation, (int, np.integer)
+        ):
+            raise TypeError("raw acquisition decimation exponent must be an integer")
+        decimation = int(decimation)
+        if not 0 <= decimation <= SCOPE_MAX_DECIMATION_EXPONENT:
+            raise ValueError(
+                "raw acquisition decimation exponent must be between 0 and "
+                f"{SCOPE_MAX_DECIMATION_EXPONENT}"
+            )
+
+        mode = (
+            ScopeAcquisitionMode.RAW_PSD
+            if bool(enabled)
+            else ScopeAcquisitionMode.DISPLAY
+        )
+        with self.scope_mode_lock:
+            changed = (
+                mode is not self.scope_acquisition_mode
+                or decimation != self.raw_acquisition_decimation
+            )
+            self.scope_acquisition_mode = mode
+            self.raw_acquisition_decimation = decimation
+            if changed:
+                self.scope_mode_generation += 1
+
+        if changed:
+            # A frame captured with the old mode must never be published under
+            # the new parameter state.  The generation check also rejects an
+            # in-flight frame if a caller changes mode without first pausing.
+            self.data_hash = None
+            self.data = None
+            self.data_was_raw = False
+            self._set_scope_acquisition_status(
+                state="mode_switch_pending",
+                healthy=True,
+                mode=mode.value,
+                raw_decimation_exponent=decimation,
+                last_error=None,
+            )
 
     def exposed_set_dual_channel(self, dual_channel):
         self.dual_channel = dual_channel
@@ -858,6 +1629,7 @@ class AcquisitionService(Service):
 
     def exposed_pause_acquisition(self):
         self.pause_event.set()
+        self._set_scope_acquisition_status(state="paused", healthy=True)
         self.data_hash = None
         self.data = None
         self._clear_latest_state()
@@ -868,14 +1640,12 @@ class AcquisitionService(Service):
         self.data_hash = None
         self.data = None
         self._clear_latest_state()
-        self.pause_event.clear()
         self.data_uuid = uuid
-        # if we are sweeping, we have to skip one data set because an incomplete sweep
-        # may have been recorded. When locked, this does not matter
-        if self.locked:
-            self.skip_next_data_event.clear()
-        else:
-            self.skip_next_data_event.set()
+        self.skip_next_data_event.clear()
+        self._set_scope_acquisition_status(
+            state="resuming", healthy=True, last_error=None
+        )
+        self.pause_event.clear()
 
 def flash_fpga():
     filepath = Path(__file__).resolve().parent / "gateware.bin"

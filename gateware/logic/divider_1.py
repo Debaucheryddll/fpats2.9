@@ -60,6 +60,7 @@ class PipelinedFloatDivider(Module):
         q = [Signal((INTERNAL_NUM_WIDTH, False)) for _ in range(PIPELINE_STAGES + 1)]
         d = [Signal.like(d_abs) for _ in range(PIPELINE_STAGES + 1)]
         v = [Signal() for _ in range(PIPELINE_STAGES + 1)]
+        sign = [Signal() for _ in range(PIPELINE_STAGES + 1)]
 
         # 输入级：把被除数左移 fractional_bits（放大）
         n_abs_scaled = Signal((INTERNAL_NUM_WIDTH, False))
@@ -71,7 +72,8 @@ class PipelinedFloatDivider(Module):
                q[0].eq(n_abs_scaled),
                d[0].eq(d_abs),
                quo[0].eq(0),
-               v[0].eq(1)
+               v[0].eq(1),
+               sign[0].eq(q_sign),
                ).Else(
                 v[0].eq(0)
             )
@@ -83,12 +85,14 @@ class PipelinedFloatDivider(Module):
             q_in = q[i]
             d_in = d[i]
             v_in = v[i]
+            sign_in = sign[i]
             quo_in = quo[i]
 
             r_out = r[i + 1]
             q_out = q[i + 1]
             d_out = d[i + 1]
             v_out = v[i + 1]
+            sign_out = sign[i + 1]
             quo_out = quo[i + 1]
 
             # 移位：把 q_in 的最高位移入 r 的最低位左边
@@ -106,6 +110,7 @@ class PipelinedFloatDivider(Module):
             # 更新寄存器
             self.sync += [
                 v_out.eq(v_in),
+                sign_out.eq(sign_in),
                 q_out.eq(q_shifted),
                 d_out.eq(d_in),
                 If(v_in,
@@ -131,7 +136,17 @@ class PipelinedFloatDivider(Module):
         self.sync += [
             self.done.eq(v[PIPELINE_STAGES]),
             If(v[PIPELINE_STAGES],
-               self.quotient.eq(Mux(q_sign, -q_final_trunc, q_final_trunc))
+               # The sign belongs to the transaction that entered the
+               # pipeline PIPELINE_STAGES clocks earlier.  Using the live
+               # input sign here corrupts back-to-back results whenever the
+               # numerator changes sign while an older quotient is exiting.
+               self.quotient.eq(
+                   Mux(
+                       sign[PIPELINE_STAGES],
+                       -q_final_trunc,
+                       q_final_trunc,
+                   )
+               )
                )
         ]
 

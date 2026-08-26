@@ -62,7 +62,10 @@ class PID(Module, AutoCSR):
         self.comb += [kp_mult.eq(self.error * kp_signed)]
 
         self.output_p = Signal((self.width, True))
-        self.comb += [self.output_p.eq(kp_mult >> (self.p_shift))]
+        # Register the proportional product before the final PID sum.  This
+        # separates the input subtraction/DSP multiplication from the wide
+        # multi-term adder at 125 MHz.
+        self.sync += [self.output_p.eq(kp_mult >> self.p_shift)]
 
         self.kp_mult = kp_mult
 
@@ -75,8 +78,20 @@ class PID(Module, AutoCSR):
         self.comb += [ki_signed.eq(self.ki.storage)]
 
         self.ki_mult = Signal((1 + self.width + self.coeff_width, True))
+        ki_mult_next = Signal.like(self.ki_mult)
 
-        self.comb += [self.ki_mult.eq((self.error * ki_signed) >> self.i_shift)]
+        self.comb += [ki_mult_next.eq((self.error * ki_signed) >> self.i_shift)]
+
+        # Pipeline the integral multiplier before the wide accumulator and
+        # saturation logic.  This separates the DSP48 multiplication from the
+        # carry-chain-heavy add/compare path while retaining one integral
+        # update per clock once the pipeline is full.
+        self.sync += If(
+            self.reset.storage,
+            self.ki_mult.eq(0),
+        ).Else(
+            self.ki_mult.eq(ki_mult_next),
+        )
 
         int_reg_width = self.width + self.coeff_width + 4
         extra_width = int_reg_width - self.width
@@ -128,9 +143,13 @@ class PID(Module, AutoCSR):
         ]
 
     def calculate_sum(self):
-        self.pid_sum = Signal(
-            (len(self.output_p) + len(self.int_out) + len(self.output_d), True)
-        )
+        # Adding three signed terms needs two guard bits beyond the widest
+        # operand.  Summing the operand widths created an unnecessary 84-bit
+        # register for the 25-bit PID, greatly lengthening the carry chain.
+        pid_sum_width = max(
+            len(self.output_p), len(self.int_out), len(self.output_d)
+        ) + 2
+        self.pid_sum = Signal((pid_sum_width, True))
         self.pid_out = Signal((self.width, True))
 
         self.comb += [

@@ -31,30 +31,27 @@ import numpy as np
 Hz = (1 << 32) / 125_000_000
 MHz = (1 << 32) / 125
 Vpp = ((1 << 14) - 1) / 4
-# Scope-calibrated DAC sine-source conversion, rounded to an operationally
-# convenient value. Both DAC A and DAC B use this value so GUI settings, server
-# defaults, and FPGA reset values share one scale.
-SINE_SOURCE_COUNTS_PER_VPP = 3110.0
-SINE_SOURCE_DEFAULT_AMPLITUDE_RAW = int(round(SINE_SOURCE_COUNTS_PER_VPP))
+# FPGA-native reset value for both 14-bit sine-source amplitude registers.
+# This is deliberately expressed only in raw counts; voltage calibration belongs
+# to an external measurement procedure, not to the control/data protocol.
+SINE_SOURCE_DEFAULT_AMPLITUDE_RAW = 4096
 # conversion of bits to V
 ANALOG_OUT_V = 1.8 / ((2**15) - 1)
 
 
-def sine_source_vpp_to_raw(volts_vpp: float) -> float:
-    """Convert requested sine-source Vpp to calibrated FPGA amplitude counts."""
-
-    return volts_vpp * SINE_SOURCE_COUNTS_PER_VPP
-
-
-def sine_source_raw_to_vpp(raw_value: float) -> float:
-    """Convert calibrated FPGA sine-source amplitude counts to Vpp."""
-
-    return raw_value / SINE_SOURCE_COUNTS_PER_VPP
-
-
 DECIMATION = 8
-MAX_N_POINTS = 16384
-N_POINTS = int(MAX_N_POINTS / DECIMATION)
+SCOPE_CLOCK_HZ = 125_000_000
+SCOPE_BUFFER_POINTS = 16384
+DISPLAY_FRAME_POINTS = 16384
+RAW_PSD_POINTS = 16384
+CONTIGUOUS_CAPTURE_POINTS = 81920
+ERROR_SIGNAL_Q10_FRACTIONAL_BITS = 10
+
+# Backward-compatible names used by the existing GUI and raw/PSD path.  Their
+# values now describe the physical Scope depth and the normal display frame
+# independently instead of deriving one from the other.
+MAX_N_POINTS = SCOPE_BUFFER_POINTS
+N_POINTS = DISPLAY_FRAME_POINTS
 
 
 class FilterType(IntEnum):

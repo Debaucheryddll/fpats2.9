@@ -19,10 +19,7 @@ from linien_common.common import MHz, Vpp
 from linien_gui.config import UI_PATH
 from linien_gui.ui.spin_box import CustomDoubleSpinBox, CustomDoubleSpinBoxNoSign
 from linien_gui.utils import get_linien_app_instance, param2ui
-from linien_gui.voltage_calibration import (
-    sine_source_raw_to_vpp,
-    sine_source_vpp_to_raw,
-)
+from linien_gui.voltage_calibration import dac_raw_counts_to_estimated_vpp
 from PyQt5 import QtWidgets, uic
 
 AM_HZ = MHz / 1e6
@@ -94,6 +91,12 @@ class ModulationAndSweepPanel(QtWidgets.QWidget):
         self.sineSourceAAmAmplitudeSpinBox.valueChanged.connect(
             self.change_sine_source_a_am_amplitude
         )
+        self.sineSourceAmplitudeSpinBox.valueChanged.connect(
+            self.update_sine_source_voltage_hints
+        )
+        self.sineSourceAAmplitudeSpinBox.valueChanged.connect(
+            self.update_sine_source_voltage_hints
+        )
         self.sweepSpeedComboBox.currentIndexChanged.connect(self.change_sweep_speed)
         self.spectroscopyTabs.setCurrentIndex(0)
 
@@ -120,7 +123,7 @@ class ModulationAndSweepPanel(QtWidgets.QWidget):
         param2ui(
             self.parameters.sine_source_amplitude,
             self.sineSourceAmplitudeSpinBox,
-            sine_source_raw_to_vpp,
+            int,
         )
         param2ui(
             self.parameters.sine_source_am_frequency,
@@ -130,7 +133,7 @@ class ModulationAndSweepPanel(QtWidgets.QWidget):
         param2ui(
             self.parameters.sine_source_am_amplitude,
             self.sineSourceAmAmplitudeSpinBox,
-            sine_source_raw_to_vpp,
+            int,
         )
         param2ui(
             self.parameters.sine_source_a_frequency,
@@ -140,7 +143,7 @@ class ModulationAndSweepPanel(QtWidgets.QWidget):
         param2ui(
             self.parameters.sine_source_a_amplitude,
             self.sineSourceAAmplitudeSpinBox,
-            sine_source_raw_to_vpp,
+            int,
         )
         param2ui(
             self.parameters.sine_source_a_am_frequency,
@@ -150,9 +153,10 @@ class ModulationAndSweepPanel(QtWidgets.QWidget):
         param2ui(
             self.parameters.sine_source_a_am_amplitude,
             self.sineSourceAAmAmplitudeSpinBox,
-            sine_source_raw_to_vpp,
+            int,
         )
         self.parameters.dual_channel.add_callback(self.dual_channel_changed)
+        self.update_sine_source_voltage_hints()
 
         def pid_only_mode_changed(pid_only_mode_enabled):
             """Disables controls that are irrelevant if PID-only mode is enabled"""
@@ -197,10 +201,20 @@ class ModulationAndSweepPanel(QtWidgets.QWidget):
         self.control.write_registers()
 
     def change_sine_source_amplitude(self):
-        self.parameters.sine_source_amplitude.value = (
-            sine_source_vpp_to_raw(self.sineSourceAmplitudeSpinBox.value())
+        self.parameters.sine_source_amplitude.value = int(
+            round(self.sineSourceAmplitudeSpinBox.value())
         )
         self.control.write_registers()
+
+    def update_sine_source_voltage_hints(self, *args):
+        a_vpp = dac_raw_counts_to_estimated_vpp(
+            self.sineSourceAAmplitudeSpinBox.value(), "A"
+        )
+        b_vpp = dac_raw_counts_to_estimated_vpp(
+            self.sineSourceAmplitudeSpinBox.value(), "B"
+        )
+        self.label_11.setText(f"counts (~{a_vpp:.3f} Vpp estimated)")
+        self.label_7.setText(f"counts (~{b_vpp:.3f} Vpp estimated)")
 
     def change_sine_source_am_frequency(self):
         self.parameters.sine_source_am_frequency.value = (
@@ -209,8 +223,8 @@ class ModulationAndSweepPanel(QtWidgets.QWidget):
         self.control.write_registers()
 
     def change_sine_source_am_amplitude(self):
-        self.parameters.sine_source_am_amplitude.value = (
-            sine_source_vpp_to_raw(self.sineSourceAmAmplitudeSpinBox.value())
+        self.parameters.sine_source_am_amplitude.value = int(
+            round(self.sineSourceAmAmplitudeSpinBox.value())
         )
         self.control.write_registers()
 
@@ -221,8 +235,8 @@ class ModulationAndSweepPanel(QtWidgets.QWidget):
         self.control.write_registers()
 
     def change_sine_source_a_amplitude(self):
-        self.parameters.sine_source_a_amplitude.value = (
-                sine_source_vpp_to_raw(self.sineSourceAAmplitudeSpinBox.value())
+        self.parameters.sine_source_a_amplitude.value = int(
+            round(self.sineSourceAAmplitudeSpinBox.value())
         )
         self.control.write_registers()
 
@@ -233,8 +247,8 @@ class ModulationAndSweepPanel(QtWidgets.QWidget):
         self.control.write_registers()
 
     def change_sine_source_a_am_amplitude(self):
-        self.parameters.sine_source_a_am_amplitude.value = (
-                sine_source_vpp_to_raw(self.sineSourceAAmAmplitudeSpinBox.value())
+        self.parameters.sine_source_a_am_amplitude.value = int(
+            round(self.sineSourceAAmAmplitudeSpinBox.value())
         )
         self.control.write_registers()
 

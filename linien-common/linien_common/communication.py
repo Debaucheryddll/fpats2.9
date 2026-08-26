@@ -83,6 +83,10 @@ class LinienControlService(Protocol):
         self,
     ) -> dict[str, str | bool | float | None]: ...
 
+    def exposed_get_scope_acquisition_status(self) -> dict[str, Any]: ...
+
+    def exposed_capture_contiguous_scope(self) -> bytes: ...
+
     # Backward-compatible aliases retained until GUI/script migration.
     def exposed_start_power_ab_recording(
         self,

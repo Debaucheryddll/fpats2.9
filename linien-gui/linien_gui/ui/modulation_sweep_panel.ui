@@ -83,20 +83,20 @@
        <item>
         <widget class="CustomDoubleSpinBoxNoSign" name="sineSourceAAmplitudeSpinBox">
          <property name="decimals">
-          <number>3</number>
+          <number>0</number>
          </property>
          <property name="maximum">
-          <double>2.000000000000000</double>
+          <double>8191.000000000000000</double>
          </property>
          <property name="singleStep">
-          <double>0.100000000000000</double>
+          <double>1.000000000000000</double>
          </property>
         </widget>
        </item>
        <item>
         <widget class="QLabel" name="label_11">
          <property name="text">
-          <string>Vpp</string>
+          <string>counts</string>
          </property>
         </widget>
        </item>
@@ -131,23 +131,23 @@
        <item>
         <widget class="CustomDoubleSpinBox" name="sineSourceAAmAmplitudeSpinBox">
          <property name="decimals">
-          <number>3</number>
+          <number>0</number>
          </property>
          <property name="minimum">
-          <double>-2.000000000000000</double>
+          <double>-8192.000000000000000</double>
          </property>
          <property name="maximum">
-          <double>2.000000000000000</double>
+          <double>8191.000000000000000</double>
          </property>
          <property name="singleStep">
-          <double>0.100000000000000</double>
+          <double>1.000000000000000</double>
          </property>
         </widget>
        </item>
        <item>
         <widget class="QLabel" name="label_13">
          <property name="text">
-          <string>AM Vpp</string>
+          <string>AM counts</string>
          </property>
         </widget>
        </item>
@@ -216,22 +216,22 @@
       <item>
        <layout class="QHBoxLayout" name="horizontalLayout_8">
         <item>
-         <widget class="CustomDoubleSpinBoxNoSign" name="sineSourceAmplitudeSpinBox">
-          <property name="decimals">
-           <number>3</number>
-          </property>
-          <property name="maximum">
-           <double>2.000000000000000</double>
-          </property>
-          <property name="singleStep">
-           <double>0.100000000000000</double>
+        <widget class="CustomDoubleSpinBoxNoSign" name="sineSourceAmplitudeSpinBox">
+         <property name="decimals">
+           <number>0</number>
+         </property>
+         <property name="maximum">
+           <double>8191.000000000000000</double>
+         </property>
+         <property name="singleStep">
+           <double>1.000000000000000</double>
           </property>
          </widget>
         </item>
         <item>
          <widget class="QLabel" name="label_7">
           <property name="text">
-           <string>Vpp</string>
+           <string>counts</string>
           </property>
          </widget>
         </item>
@@ -266,23 +266,23 @@
         <item>
         <widget class="CustomDoubleSpinBox" name="sineSourceAmAmplitudeSpinBox">
           <property name="decimals">
-           <number>3</number>
+           <number>0</number>
           </property>
           <property name="minimum">
-           <double>-2.000000000000000</double>
+           <double>-8192.000000000000000</double>
           </property>
           <property name="maximum">
-           <double>2.000000000000000</double>
+           <double>8191.000000000000000</double>
           </property>
           <property name="singleStep">
-           <double>0.100000000000000</double>
+           <double>1.000000000000000</double>
          </property>
         </widget>
        </item>
        <item>
         <widget class="QLabel" name="label_9">
          <property name="text">
-          <string>AM Vpp</string>
+          <string>AM counts</string>
          </property>
         </widget>
        </item>
