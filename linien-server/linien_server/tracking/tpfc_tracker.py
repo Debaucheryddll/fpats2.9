@@ -4,12 +4,17 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 
 
 # 公共的工具函数用于定点数转换
 from linien_server.tracking.fixed_point_utils import FixedPointConverter
+from linien_server.tracking.kalman_runtime_recorder import (
+    KalmanRuntimeCSVRecorder,
+)
 from linien_server.tracking.logging_utils import RepeatedEventLogger
 from linien_server.tracking.timing_calibration import (
     TimingCalibration,
@@ -27,12 +32,13 @@ HEALTH_SUMMARY_INTERVAL_S = 5.0
 WARNING_REPEAT_INTERVAL_S = 5.0
 EXCEPTION_REPEAT_INTERVAL_S = 30.0
 NORMALIZED_ERROR_PHYSICAL_LIMIT = 1.0
+PID_EQUIV_ERROR_LIMIT = 0.95
 DEFAULT_HARD_AMPLITUDE_THRESHOLD_RATIO = 0.5
 FADE_HOLD_FREEZE_AFTER_S = 0.5
 FADE_HOLD_VELOCITY_DECAY = 0.95
 FADE_HOLD_DRIFT_DECAY = 0.80
-FADE_HOLD_PROCESS_NOISE_STD_T = 0.003
-FADE_HOLD_MAX_VELOCITY = 0.5
+FADE_HOLD_PROCESS_NOISE_STD_T = 0.05
+FADE_HOLD_MAX_VELOCITY_FS_PER_S = 100.0
 
 
 @dataclass(frozen=True)
@@ -87,6 +93,7 @@ class TPFCTrackerService(threading.Thread):
         kalman_params,
         loop_interval_s=0.001,
         timing_calibration: TimingCalibration | None = None,
+        runtime_recording_output_dir: str | Path | None = None,
     ):
         # loop_interval_s 决定了 Kalman Filter 的更新频率（例如 1000 Hz）
         super().__init__()
@@ -118,7 +125,10 @@ class TPFCTrackerService(threading.Thread):
 
         # --- IV. 定点数转换参数 (需与 FPGA 位宽一致) ---
         self.FP_WIDTH = 25
-        self.FP_FRAC_BITS = 10
+        self.ERROR_FRAC_BITS = 10
+        self.PID_ERROR_FRAC_BITS = 10
+        self.TIME_TARGET_FRAC_BITS = 0
+        self.FP_FRAC_BITS = self.ERROR_FRAC_BITS
         # FPGA定点误差信号到无量纲归一化误差E的兼容缩放。
         self.scale_factor_E = 1.0
         self.scale_factor_amplitude = 1.0
@@ -138,6 +148,11 @@ class TPFCTrackerService(threading.Thread):
         self._calibration_non_finite_samples = 0
         self._diagnostics_lock = threading.Lock()
         self._latest_runtime_diagnostics = None
+        self._runtime_recorder = (
+            KalmanRuntimeCSVRecorder(runtime_recording_output_dir)
+            if runtime_recording_output_dir is not None
+            else None
+        )
 
         now = time.monotonic()
         self._event_logger = RepeatedEventLogger(logger)
@@ -200,77 +215,113 @@ class TPFCTrackerService(threading.Thread):
         with self._diagnostics_lock:
             return self._latest_runtime_diagnostics
 
-    def _normalized_error_to_time_fs(self, normalized_error: float) -> float:
-        """Convert a normalized error value to fs, returning NaN if invalid."""
+    def get_runtime_recording_status(self) -> dict:
+        """Return thread-safe CSV recorder status for server-side diagnostics."""
 
-        result = self.timing_calibration.calibrate(normalized_error)
-        return result.time_offset_fs if result.valid else float("nan")
+        if self._runtime_recorder is None:
+            return {
+                "active": False,
+                "path": None,
+                "enqueued_rows": 0,
+                "written_rows": 0,
+                "dropped_rows": 0,
+                "queued_rows": 0,
+                "last_error": None,
+            }
+        return self._runtime_recorder.status()
 
-    def _error_uncertainty_to_time_uncertainty_fs(
+    def _record_runtime_sample(
         self,
-        estimated_error: float,
-        error_uncertainty: float,
-    ) -> float:
-        """Convert one-sigma uncertainty in E to an approximate fs uncertainty."""
+        *,
+        normalized_error: float,
+        received_amplitude: float,
+        calibration_snapshot: TimingCalibrationSnapshot,
+        estimated_time_offset_fs: float,
+        time_uncertainty_fs: float,
+        observation_valid: bool,
+        observation_reason: str,
+    ) -> bool:
+        """Queue one synchronized Kalman iteration for asynchronous CSV output."""
 
-        if (
-            not np.isfinite(estimated_error)
-            or not np.isfinite(error_uncertainty)
-            or error_uncertainty < 0
-        ):
-            return float("nan")
+        if self._runtime_recorder is None:
+            return False
+        return self._runtime_recorder.record(
+            {
+                "timestamp_utc": datetime.now(timezone.utc)
+                .isoformat(timespec="microseconds")
+                .replace("+00:00", "Z"),
+                "error_e": float(normalized_error),
+                "amplitude_ab_counts": float(received_amplitude),
+                "kalman_input_dt_fs": float(calibration_snapshot.time_offset_fs),
+                "kalman_estimated_dt_fs": float(estimated_time_offset_fs),
+                "kalman_uncertainty_fs": float(time_uncertainty_fs),
+                "measurement_mode": self.kf.measurement_mode or "uninitialized",
+                "observation_valid": bool(observation_valid),
+                "observation_reason": str(observation_reason),
+            }
+        )
 
-        center = self.timing_calibration.calibrate(estimated_error)
-        lower = self.timing_calibration.calibrate(
-            estimated_error - error_uncertainty
-        )
-        upper = self.timing_calibration.calibrate(
-            estimated_error + error_uncertainty
-        )
-        if center.valid and lower.valid and upper.valid:
-            return max(
-                abs(lower.time_offset_fs - center.time_offset_fs),
-                abs(upper.time_offset_fs - center.time_offset_fs),
-            )
+    def _time_fs_to_pid_error(self, time_offset_fs: float) -> float:
+        """Map the Kalman time estimate back to a bounded PID error signal.
 
-        slope = getattr(
-            self.timing_calibration,
-            "zero_slope_per_fs",
-            float("nan"),
-        )
-        if slope == 0 or not np.isfinite(slope):
-            return float("nan")
-        return abs(error_uncertainty / slope)
+        The Kalman state is kept in femtoseconds, matching the paper-like
+        timing state. The FPGA PID input is still the normalized discriminator
+        error E, so this helper performs the forward calibration before writing
+        ``f_target_cmd``.
+        """
+
+        if not np.isfinite(time_offset_fs):
+            return 0.0
+
+        limit_fs = float(self.timing_calibration.profile.time_limit_fs)
+        safe_time_fs = float(np.clip(time_offset_fs, -limit_fs, limit_fs))
+        try:
+            pid_error = float(self.timing_calibration.time_to_error(safe_time_fs))
+        except (TypeError, ValueError, FloatingPointError):
+            return 0.0
+
+        if not np.isfinite(pid_error):
+            return 0.0
+        return float(np.clip(pid_error, -PID_EQUIV_ERROR_LIMIT, PID_EQUIV_ERROR_LIMIT))
+
+    def _signed_fixed_raw(self, value: float, fractional_bits: int) -> int:
+        """Return a saturated two's-complement raw value for a signed CSR."""
+
+        if not np.isfinite(value):
+            value = 0.0
+        scale = 1 << fractional_bits
+        scaled = int(round(float(value) * scale))
+        min_scaled = -(1 << (self.FP_WIDTH - 1))
+        max_scaled = (1 << (self.FP_WIDTH - 1)) - 1
+        scaled = min(max(scaled, min_scaled), max_scaled)
+        return scaled % (1 << self.FP_WIDTH)
+
+    def _unsigned_integer_raw(self, value: float) -> int:
+        """Return a saturated non-negative integer value for an unsigned CSR."""
+
+        if not np.isfinite(value):
+            value = 0.0
+        max_value = (1 << self.FP_WIDTH) - 1
+        return min(max(int(round(float(value))), 0), max_value)
 
     def _current_time_uncertainty(self) -> float:
-        """Return the Kalman one-sigma uncertainty in normalized-error units."""
+        """Return the Kalman one-sigma timing uncertainty in femtoseconds."""
         time_variance = max(float(self.kf.P[0, 0]), 0.0)
-        time_uncertainty = float(np.sqrt(time_variance))
-        if time_uncertainty > 0:
-            min_time_uncertainty = 1 / (1 << self.FP_FRAC_BITS)
-            time_uncertainty = max(time_uncertainty, min_time_uncertainty)
-        return time_uncertainty
+        return float(np.sqrt(time_variance))
 
     def _update_runtime_diagnostics(
         self,
         calibration_snapshot: TimingCalibrationSnapshot,
-        estimated_error: float,
-        error_uncertainty: float,
+        estimated_time_offset_fs: float,
+        time_uncertainty_fs: float,
     ) -> KalmanRuntimeDiagnostics:
         """Store a GUI-facing snapshot of the latest Kalman timing state."""
 
         snapshot = KalmanRuntimeDiagnostics(
             monotonic_s=time.monotonic(),
             input_time_offset_fs=calibration_snapshot.time_offset_fs,
-            estimated_time_offset_fs=self._normalized_error_to_time_fs(
-                estimated_error
-            ),
-            time_uncertainty_fs=(
-                self._error_uncertainty_to_time_uncertainty_fs(
-                    estimated_error,
-                    error_uncertainty,
-                )
-            ),
+            estimated_time_offset_fs=float(estimated_time_offset_fs),
+            time_uncertainty_fs=float(time_uncertainty_fs),
         )
         with self._diagnostics_lock:
             self._latest_runtime_diagnostics = snapshot
@@ -283,7 +334,7 @@ class TPFCTrackerService(threading.Thread):
     ) -> TimingCalibrationSnapshot:
         """Convert E to fs for diagnostics without changing the Kalman input."""
 
-        amplitude_threshold = self.kf.power_threshold
+        amplitude_threshold = self.hard_amplitude_threshold
         if not np.isfinite(received_amplitude):
             result = TimingCalibrationResult(
                 time_offset_fs=float("nan"),
@@ -329,7 +380,7 @@ class TPFCTrackerService(threading.Thread):
             self._event_logger.report(
                 "timing_calibration_low_amplitude",
                 "时间标定幅值和低于门限，误差信号无效"
-                f"(E={normalized_error}, amplitude={received_amplitude}, "
+                f"(E={normalized_error}, amplitude_counts={received_amplitude}, "
                 f"threshold={amplitude_threshold})，calibrated_fs 保持 NaN。",
                 interval_s=WARNING_REPEAT_INTERVAL_S,
             )
@@ -375,33 +426,39 @@ class TPFCTrackerService(threading.Thread):
             1 / self.loop_interval,
             self.loop_interval,
         )
-        while not self._stop_event.is_set():
-            start_time = time.time()
-            self._cycles_since_health_summary += 1
-            try:
-                self.process_tracking_step()
-                self._event_logger.recover(
-                    "tracker_loop_failure",
-                    "TPFC跟踪循环已恢复正常。",
-                )
-            except Exception:
-                self._event_logger.report(
-                    "tracker_loop_failure",
-                    "TPFC跟踪循环发生未处理异常。",
-                    level=logging.ERROR,
-                    interval_s=EXCEPTION_REPEAT_INTERVAL_S,
-                    exc_info=True,
-                )
+        if self._runtime_recorder is not None:
+            self._runtime_recorder.start()
+        try:
+            while not self._stop_event.is_set():
+                start_time = time.time()
+                self._cycles_since_health_summary += 1
+                try:
+                    self.process_tracking_step()
+                    self._event_logger.recover(
+                        "tracker_loop_failure",
+                        "TPFC跟踪循环已恢复正常。",
+                    )
+                except Exception:
+                    self._event_logger.report(
+                        "tracker_loop_failure",
+                        "TPFC跟踪循环发生未处理异常。",
+                        level=logging.ERROR,
+                        interval_s=EXCEPTION_REPEAT_INTERVAL_S,
+                        exc_info=True,
+                    )
 
-            # 控制循环速率
-            elapsed_time = time.time() - start_time
-            sleep_time = self.loop_interval - elapsed_time
-            if sleep_time > 0:
-                time.sleep(sleep_time)
-            else:
-                self._overruns_since_health_summary += 1
-            self._maybe_log_summaries()
-        logger.info("TPFC跟踪服务已停止。")
+                # 控制循环速率
+                elapsed_time = time.time() - start_time
+                sleep_time = self.loop_interval - elapsed_time
+                if sleep_time > 0:
+                    time.sleep(sleep_time)
+                else:
+                    self._overruns_since_health_summary += 1
+                self._maybe_log_summaries()
+        finally:
+            if self._runtime_recorder is not None:
+                self._runtime_recorder.stop()
+            logger.info("TPFC跟踪服务已停止。")
 
     def _maybe_log_summaries(self):
         """Emit one compact debug/health line at time-based intervals."""
@@ -418,6 +475,7 @@ class TPFCTrackerService(threading.Thread):
             time_uncertainty,
             calibrated_time_fs,
             calibration_reason,
+            pid_equiv_error,
         ) = self._latest_log_values
 
         if (
@@ -427,7 +485,8 @@ class TPFCTrackerService(threading.Thread):
         ):
             logger.debug(
                 "TPFC周期摘要: E=%s calibrated_fs=%s cal_status=%s "
-                "amplitude=%s x=%s f=%s uncertainty=%s mode=%s "
+                "amplitude_counts=%s time_fs=%s rate_fs_s=%s uncertainty_fs=%s "
+                "pid_equiv_E=%s mode=%s "
                 "residual=%s R=%s",
                 normalized_error,
                 calibrated_time_fs,
@@ -436,6 +495,7 @@ class TPFCTrackerService(threading.Thread):
                 estimated_x,
                 estimated_f,
                 time_uncertainty,
+                pid_equiv_error,
                 self.kf.measurement_mode,
                 self.kf.last_residual,
                 self.kf.last_measurement_variance,
@@ -454,8 +514,8 @@ class TPFCTrackerService(threading.Thread):
         calibration_diagnostics = self.get_calibration_diagnostics()
         logger.info(
             "TPFC健康摘要: loop_hz=%.2f E=%s calibrated_fs=%s "
-            "cal_status=%s cal_valid=%.3f amplitude=%s x=%s "
-            "uncertainty=%s mode=%s overruns=%d",
+            "cal_status=%s cal_valid=%.3f amplitude_counts=%s time_fs=%s "
+            "uncertainty_fs=%s pid_equiv_E=%s mode=%s overruns=%d",
             measured_rate,
             normalized_error,
             calibrated_time_fs,
@@ -464,6 +524,7 @@ class TPFCTrackerService(threading.Thread):
             received_amplitude,
             estimated_x,
             time_uncertainty,
+            pid_equiv_error,
             self.kf.measurement_mode,
             self._overruns_since_health_summary,
         )
@@ -475,6 +536,7 @@ class TPFCTrackerService(threading.Thread):
         self,
         normalized_error: float,
         received_amplitude: float,
+        calibration_snapshot: TimingCalibrationSnapshot | None = None,
     ) -> tuple[bool, str]:
         """Classify whether the current E sample may enter Kalman update."""
 
@@ -489,11 +551,15 @@ class TPFCTrackerService(threading.Thread):
         if received_amplitude < self.hard_amplitude_threshold:
             return False, "hard_low_amplitude"
 
-        calibration_result = self.timing_calibration.calibrate(
-            normalized_error
-        )
-        if not calibration_result.valid:
-            return False, calibration_result.reason
+        if calibration_snapshot is not None:
+            if not calibration_snapshot.valid:
+                return False, calibration_snapshot.reason
+        else:
+            calibration_result = self.timing_calibration.calibrate(
+                normalized_error
+            )
+            if not calibration_result.valid:
+                return False, calibration_result.reason
 
         return True, "usable"
 
@@ -504,12 +570,14 @@ class TPFCTrackerService(threading.Thread):
         raw_amplitude = self.registers.read_amplitude_signal()
 
         z_measurement = (
-            FixedPointConverter.fixed_to_float(raw_e, self.FP_WIDTH, self.FP_FRAC_BITS)
+            FixedPointConverter.fixed_to_float(
+                raw_e, self.FP_WIDTH, self.ERROR_FRAC_BITS
+            )
             * self.scale_factor_E
         )
         received_amplitude = (
             FixedPointConverter.cordic_magnitude_to_amplitude(
-                raw_amplitude, self.FP_WIDTH, self.FP_FRAC_BITS
+                raw_amplitude, self.FP_WIDTH, self.ERROR_FRAC_BITS
             )
             * self.scale_factor_amplitude
         )
@@ -542,10 +610,19 @@ class TPFCTrackerService(threading.Thread):
 
         # 保护：如果测量或幅值为 NaN/Inf，则不更新滤波器，避免破坏状态矩阵
         if not np.isfinite(z_measurement) or not np.isfinite(received_amplitude):
+            self._record_runtime_sample(
+                normalized_error=z_measurement,
+                received_amplitude=received_amplitude,
+                calibration_snapshot=calibration_snapshot,
+                estimated_time_offset_fs=float(self.kf.x[0, 0]),
+                time_uncertainty_fs=self._current_time_uncertainty(),
+                observation_valid=False,
+                observation_reason="non_finite_measurement",
+            )
             self._event_logger.report(
                 "non_finite_measurement",
                 "检测到非有限测量值"
-                f"(z={z_measurement}, amplitude={received_amplitude})，"
+                f"(z={z_measurement}, amplitude_counts={received_amplitude})，"
                 "跳过本周期。",
                 interval_s=WARNING_REPEAT_INTERVAL_S,
             )
@@ -554,11 +631,10 @@ class TPFCTrackerService(threading.Thread):
             "non_finite_measurement",
             "误差/幅值测量已恢复为有限值。",
         )
-        observation_usable, observation_reason = (
-            self._is_kalman_observation_usable(
-                z_measurement,
-                received_amplitude,
-            )
+        observation_usable, observation_reason = self._is_kalman_observation_usable(
+            z_measurement,
+            received_amplitude,
+            calibration_snapshot,
         )
         self.kf.set_measurement_mode_for_power(received_amplitude)
         if not observation_usable:
@@ -566,9 +642,9 @@ class TPFCTrackerService(threading.Thread):
                 "kalman_observation_rejected",
                 "Kalman观测值被拒绝，当前周期只使用predict "
                 f"(reason={observation_reason}, E={z_measurement}, "
-                f"amplitude={received_amplitude}, "
-                f"hard_threshold={self.hard_amplitude_threshold}, "
-                f"normal_threshold={self.kf.power_threshold})。",
+                f"amplitude_counts={received_amplitude}, "
+                f"hard_threshold_counts={self.hard_amplitude_threshold}, "
+                f"normal_threshold_counts={self.kf.power_threshold})。",
                 interval_s=WARNING_REPEAT_INTERVAL_S,
             )
         else:
@@ -578,11 +654,20 @@ class TPFCTrackerService(threading.Thread):
             )
         if not self._initialized_from_fpga:
             if not observation_usable:
+                self._record_runtime_sample(
+                    normalized_error=z_measurement,
+                    received_amplitude=received_amplitude,
+                    calibration_snapshot=calibration_snapshot,
+                    estimated_time_offset_fs=float(self.kf.x[0, 0]),
+                    time_uncertainty_fs=self._current_time_uncertainty(),
+                    observation_valid=False,
+                    observation_reason=observation_reason,
+                )
                 self._event_logger.report(
                     "kalman_initialization_waiting",
                     "Kalman初始化等待有效观测值，拒绝用异常E初始化 "
                     f"(reason={observation_reason}, E={z_measurement}, "
-                    f"amplitude={received_amplitude})。",
+                    f"amplitude_counts={received_amplitude})。",
                     interval_s=WARNING_REPEAT_INTERVAL_S,
                 )
                 return
@@ -590,25 +675,37 @@ class TPFCTrackerService(threading.Thread):
                 "kalman_initialization_waiting",
                 "Kalman初始化观测值已恢复有效。",
             )
-            # 使用 FPGA 误差信号作为初始时间偏移估计，等待下一周期再预测/更新
-            self.kf.x[0, 0] = z_measurement
+            measured_time_offset_fs = calibration_snapshot.time_offset_fs
+            # Initialize the timing-domain Kalman state from calibrated fs.
+            self.kf.x[0, 0] = measured_time_offset_fs
             self._initialized_from_fpga = True
             self._update_runtime_diagnostics(
                 calibration_snapshot,
                 self.kf.x[0, 0],
                 self._current_time_uncertainty(),
             )
+            self._record_runtime_sample(
+                normalized_error=z_measurement,
+                received_amplitude=received_amplitude,
+                calibration_snapshot=calibration_snapshot,
+                estimated_time_offset_fs=float(self.kf.x[0, 0]),
+                time_uncertainty_fs=self._current_time_uncertainty(),
+                observation_valid=True,
+                observation_reason=observation_reason,
+            )
             logger.info(
-                "TPFC Kalman 初始状态已根据 FPGA 误差信号初始化: z=%s",
+                "TPFC Kalman 初始状态已根据标定时间初始化: E=%s, time_fs=%s",
                 z_measurement,
+                measured_time_offset_fs,
             )
             return
 
         # 3. 卡尔曼滤波运算
         if observation_usable:
             self._consecutive_hard_fade_cycles = 0
+            measured_time_offset_fs = calibration_snapshot.time_offset_fs
             self.kf.predict()
-            self.kf.update(z_measurement, received_amplitude)
+            self.kf.update(measured_time_offset_fs, received_amplitude)
         else:
             if observation_reason == "hard_low_amplitude":
                 self._consecutive_hard_fade_cycles += 1
@@ -623,7 +720,9 @@ class TPFCTrackerService(threading.Thread):
                     drift_decay=0.0 if freeze_velocity else FADE_HOLD_DRIFT_DECAY,
                     hold_process_noise_std_t=FADE_HOLD_PROCESS_NOISE_STD_T,
                     max_velocity=(
-                        0.0 if freeze_velocity else FADE_HOLD_MAX_VELOCITY
+                        0.0
+                        if freeze_velocity
+                        else FADE_HOLD_MAX_VELOCITY_FS_PER_S
                     ),
                 )
                 if freeze_velocity:
@@ -636,54 +735,58 @@ class TPFCTrackerService(threading.Thread):
             self.kf.last_measurement_variance = None
             self.kf.last_innovation_variance = None
 
-        # 4. 提取 PID 所需的最优估计值
-        estimated_X_offset = self.kf.x[0, 0]  # 最优时间偏移估计 (s)
-        estimated_F_offset = self.kf.x[1, 0]  # 最优频率偏移估计 (Hz)
-
-        time_variance = max(self.kf.P[0, 0], 0)  # 提取时间偏移的方差并裁剪负值
-        time_uncertainty = np.sqrt(time_variance)  # 单位：秒
-        estimated_X_offset = float(self.kf.x[0, 0])
-        estimated_F_offset = float(self.kf.x[1, 0])
-        time_uncertainty = self._current_time_uncertainty()
-        if time_uncertainty > 0:
-            min_time_uncertainty = 1 / (1 << self.FP_FRAC_BITS)
-            time_uncertainty = max(time_uncertainty, min_time_uncertainty)
+        # 4. 提取当前最优时间域估计，并生成 PID 可用的等效误差信号。
+        estimated_time_offset_fs = float(self.kf.x[0, 0])
+        estimated_rate_fs_per_s = float(self.kf.x[1, 0])
+        time_uncertainty_fs = self._current_time_uncertainty()
+        pid_equiv_error = self._time_fs_to_pid_error(estimated_time_offset_fs)
         amplitude_threshold = self.kf.power_threshold
 
-        # 5. 转换为 FPGA 定点数 (写入目标值)
-        # 确保输出的定点数能被 PID 正确解析
-        raw_x_target = FixedPointConverter.float_to_fixed(
-            estimated_X_offset, self.FP_WIDTH, self.FP_FRAC_BITS
+        # 5. 写入 FPGA 目标值：
+        #    x_target_cmd: integer fs for scan tracking
+        #    f_target_cmd: Q10 normalized equivalent E for PID
+        #    t_target_cmd: integer fs one-sigma uncertainty for scan tracking
+        raw_x_target = self._signed_fixed_raw(
+            estimated_time_offset_fs,
+            self.TIME_TARGET_FRAC_BITS,
         )
-        raw_f_target = FixedPointConverter.float_to_fixed(
-            estimated_F_offset, self.FP_WIDTH, self.FP_FRAC_BITS
+        raw_pid_error_target = FixedPointConverter.float_to_fixed(
+            pid_equiv_error, self.FP_WIDTH, self.PID_ERROR_FRAC_BITS
         )
-        raw_time_uncertain_target = FixedPointConverter.float_to_fixed(
-            time_uncertainty, self.FP_WIDTH, self.FP_FRAC_BITS
-        )
+        raw_time_uncertain_target = self._unsigned_integer_raw(time_uncertainty_fs)
         raw_amplitude_threshold_target = (
             FixedPointConverter.amplitude_to_cordic_magnitude(
-                amplitude_threshold, self.FP_WIDTH, self.FP_FRAC_BITS
+                amplitude_threshold, self.FP_WIDTH, self.ERROR_FRAC_BITS
             )
         )
         # 6. 写入 CSR Storage，更新 PID 的目标设定值
         self.registers.write_kalman_targets(
             raw_x_target,
-            raw_f_target,
+            raw_pid_error_target,
             raw_time_uncertain_target,
             raw_amplitude_threshold_target,
         )
         self._latest_log_values = (
             z_measurement,
             received_amplitude,
-            estimated_X_offset,
-            estimated_F_offset,
-            time_uncertainty,
+            estimated_time_offset_fs,
+            estimated_rate_fs_per_s,
+            time_uncertainty_fs,
             calibration_snapshot.time_offset_fs,
             calibration_snapshot.reason,
+            pid_equiv_error,
         )
         self._update_runtime_diagnostics(
             calibration_snapshot,
-            estimated_X_offset,
-            time_uncertainty,
+            estimated_time_offset_fs,
+            time_uncertainty_fs,
+        )
+        self._record_runtime_sample(
+            normalized_error=z_measurement,
+            received_amplitude=received_amplitude,
+            calibration_snapshot=calibration_snapshot,
+            estimated_time_offset_fs=estimated_time_offset_fs,
+            time_uncertainty_fs=time_uncertainty_fs,
+            observation_valid=observation_usable,
+            observation_reason=observation_reason,
         )

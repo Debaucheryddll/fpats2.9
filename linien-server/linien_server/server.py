@@ -20,6 +20,7 @@ import atexit
 import logging
 import pickle
 from copy import copy
+from pathlib import Path
 from random import randint, random
 from socket import socket
 from threading import Event, Thread
@@ -28,7 +29,13 @@ from typing import Any, Callable
 
 import numpy as np
 import rpyc
-from linien_common.common import N_POINTS, check_plot_data
+from linien_common.common import (
+    DECIMATION,
+    ERROR_SIGNAL_Q10_FRACTIONAL_BITS,
+    N_POINTS,
+    SCOPE_CLOCK_HZ,
+    check_plot_data,
+)
 from linien_common.communication import (
     LinienControlService,
     ParameterValues,
@@ -56,7 +63,6 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
 DEFAULT_DATA_PUSH_SLEEP = 0.001
-RAW_DATA_PUSH_SLEEP = 0.001
 GUI_PUBLISH_RATE_HZ = 100.0
 GUI_PUBLISH_TARGET_INTERVAL_S = 1.0 / GUI_PUBLISH_RATE_HZ
 # The publisher loop also spends time in RPyC, pickle.loads(), and parameter
@@ -67,6 +73,20 @@ PLOT_BATCH_MAX_SAMPLES = 32
 STATS_AND_HISTORY_UPDATE_INTERVAL_S = 0.05
 SIGNAL_STATS_ENABLED = False
 INFLUXDB_LOGGING_ENABLED = False
+CONNECTION_PERF_SLOW_RPC_LOG_THRESHOLD_S = 0.05
+KALMAN_RUNTIME_RECORD_OUTPUT_DIR = Path("/data/testdata")
+
+
+def _empty_kalman_runtime_recording_status() -> dict[str, Any]:
+    return {
+        "active": False,
+        "path": None,
+        "enqueued_rows": 0,
+        "written_rows": 0,
+        "dropped_rows": 0,
+        "queued_rows": 0,
+        "last_error": None,
+    }
 
 
 def _should_sleep_after_acquisition_poll(
@@ -141,7 +161,15 @@ class BaseService(rpyc.Service):
     def exposed_init_parameter_sync(
         self, uuid: str
     ) -> list[tuple[str, Any, bool, bool, bool, bool]]:
-        return list(self.parameters.init_parameter_sync(uuid))
+        sync_started = monotonic()
+        parameters = list(self.parameters.init_parameter_sync(uuid))
+        logger.info(
+            "CONN_PERF server init_parameter_sync uuid=%s count=%d elapsed_s=%.3f",
+            uuid,
+            len(parameters),
+            monotonic() - sync_started,
+        )
+        return parameters
 
     def exposed_register_remote_listener(self, uuid: str, param_name: str) -> None:
         self.parameters.register_remote_listener(uuid, param_name)
@@ -149,11 +177,30 @@ class BaseService(rpyc.Service):
     def exposed_register_remote_listeners(
         self, uuid: str, param_names: list[str]
     ) -> None:
+        register_started = monotonic()
         for param_name in param_names:
             self.exposed_register_remote_listener(uuid, param_name)
+        logger.info(
+            "CONN_PERF server register_remote_listeners uuid=%s count=%d "
+            "elapsed_s=%.3f",
+            uuid,
+            len(param_names),
+            monotonic() - register_started,
+        )
 
     def exposed_get_changed_parameters_queue(self, uuid: str) -> list[tuple[str, Any]]:
-        return self.parameters.get_changed_parameters_queue(uuid)
+        queue_started = monotonic()
+        queue = self.parameters.get_changed_parameters_queue(uuid)
+        elapsed = monotonic() - queue_started
+        if elapsed >= CONNECTION_PERF_SLOW_RPC_LOG_THRESHOLD_S:
+            logger.warning(
+                "CONN_PERF server changed_parameters_queue_slow uuid=%s "
+                "count=%d elapsed_s=%.3f",
+                uuid,
+                len(queue),
+                elapsed,
+            )
+        return queue
 
     def exposed_set_parameter_log(self, param_name: str, value: bool) -> None:
         if getattr(self.parameters, param_name).log != value:
@@ -200,19 +247,36 @@ class RedPitayaControlService(BaseService, LinienControlService):
     """Control server that runs on the RP that provides high-level methods."""
 
     def __init__(self, host=None):
+        init_started = monotonic()
+        logger.info("CONN_PERF server control_init_start host=%s", host)
         self._cached_data = {}
         self.exposed_is_locked = None
 
+        base_started = monotonic()
         super(RedPitayaControlService, self).__init__()
+        logger.info(
+            "CONN_PERF server base_service_init elapsed_s=%.3f",
+            monotonic() - base_started,
+        )
 
+        registers_started = monotonic()
         self.registers = Registers(control=self, parameters=self.parameters, host=host)
+        logger.info(
+            "CONN_PERF server registers_init elapsed_s=%.3f",
+            monotonic() - registers_started,
+        )
         self.performance_stats = PerformanceStatsLogger(
             "server", enabled=PERFORMANCE_STATS_ENABLED
         )
         # Connect the acquisition loop to the parameters: Every received value is pushed
         # to `parameters.to_plot`.
+        acquisition_started = monotonic()
         self.exposed_pause_acquisition()
         self.exposed_continue_acquisition()
+        logger.info(
+            "CONN_PERF server acquisition_resume elapsed_s=%.3f",
+            monotonic() - acquisition_started,
+        )
 
         # Start a timer that increases the `ping` parameter once per second. Its purpose
         # is to allow for periodic tasks on the server: just register an `on_change`
@@ -228,11 +292,21 @@ class RedPitayaControlService(BaseService, LinienControlService):
         )
 
         self.ping_thread.start()
+        thread_start_started = monotonic()
         self.data_pusher_thread.start()
+        logger.info(
+            "CONN_PERF server data_pusher_thread_started elapsed_s=%.3f",
+            monotonic() - thread_start_started,
+        )
 
         self.exposed_write_registers()
 
         self.tracker_service = None
+        self._last_kalman_recording_status = _empty_kalman_runtime_recording_status()
+        logger.info(
+            "CONN_PERF server control_init_total elapsed_s=%.3f",
+            monotonic() - init_started,
+        )
         logger.info("TPFC Kalman Tracker Service 未自动启动，等待显式启动。")
 
     def _send_ping_loop(self, stop_event: Event):
@@ -302,6 +376,8 @@ class RedPitayaControlService(BaseService, LinienControlService):
         return data_with_kalman_status
 
     def _push_acquired_data_to_parameters(self, stop_event: Event):
+        pusher_started = monotonic()
+        first_to_plot_logged = False
         last_hash = None
         last_latest_state_version = 0
         last_stats_and_history_update = 0.0
@@ -315,41 +391,43 @@ class RedPitayaControlService(BaseService, LinienControlService):
                 sleep(DEFAULT_DATA_PUSH_SLEEP)
                 continue
 
-            if self.parameters.acquisition_raw_enabled.value:
-                return_data_start = monotonic()
-                (
-                    new_data_returned,
-                    new_hash,
-                    data_was_raw,
-                    new_data,
-                    data_uuid,
-                ) = self.registers.acquisition.exposed_return_data(last_hash)
-                self.performance_stats.duration(
-                    "return_data", monotonic() - return_data_start
-                )
-                if new_data_returned:
-                    self.performance_stats.count("return_data_new")
-                    last_hash = new_hash
+            return_data_start = monotonic()
+            (
+                new_frame_returned,
+                new_hash,
+                data_was_raw,
+                frame_pickled,
+                frame_uuid,
+            ) = self.registers.acquisition.exposed_return_data(last_hash)
+            self.performance_stats.duration(
+                "return_data", monotonic() - return_data_start
+            )
+            if new_frame_returned:
+                self.performance_stats.count("return_data_new")
+                last_hash = new_hash
 
-                if _should_sleep_after_acquisition_poll(
-                    new_data_returned,
-                    data_uuid,
-                    self.data_uuid,
-                ):
-                    self.performance_stats.flush_if_due()
-                    sleep(DEFAULT_DATA_PUSH_SLEEP)
-                    continue
-
-                if data_was_raw:
-                    self.parameters.acquisition_raw_data.value = new_data
-                    self.performance_stats.count("raw_data_updates")
-                    self.performance_stats.flush_if_due()
-                    sleep(RAW_DATA_PUSH_SLEEP)
-                    continue
-
-                self.performance_stats.flush_if_due()
-                sleep(RAW_DATA_PUSH_SLEEP)
-                continue
+            frame_matches_current_settings = (
+                new_frame_returned
+                and frame_uuid == self.data_uuid
+                and frame_pickled is not None
+            )
+            raw_mode = bool(self.parameters.acquisition_raw_enabled.value)
+            if frame_matches_current_settings and data_was_raw and raw_mode:
+                self.parameters.acquisition_raw_data.value = frame_pickled
+                self.performance_stats.count("raw_data_updates")
+            elif frame_matches_current_settings and not data_was_raw and not raw_mode:
+                self.parameters.to_plot.value = frame_pickled
+                self.performance_stats.count("to_plot_updates")
+                if not first_to_plot_logged:
+                    first_to_plot_logged = True
+                    logger.info(
+                        "CONN_PERF server first_scope_frame_publish "
+                        "elapsed_since_pusher_start_s=%.3f "
+                        "return_data_s=%.6f payload_bytes=%s",
+                        monotonic() - pusher_started,
+                        monotonic() - return_data_start,
+                        len(frame_pickled),
+                    )
 
             return_latest_state_start = monotonic()
             return_latest_state_pickled = getattr(
@@ -358,70 +436,65 @@ class RedPitayaControlService(BaseService, LinienControlService):
                 None,
             )
             data_loaded = None
-            new_data = None
+            scalar_state_pickled = None
             if return_latest_state_pickled is not None:
                 (
-                    new_data_returned,
+                    new_scalar_state_returned,
                     last_latest_state_version,
-                    new_data,
-                    data_uuid,
+                    scalar_state_pickled,
+                    scalar_state_uuid,
                 ) = return_latest_state_pickled(last_latest_state_version)
-                if new_data_returned and new_data is not None:
+                if (
+                    new_scalar_state_returned
+                    and scalar_state_pickled is not None
+                ):
                     pickle_start = monotonic()
-                    data_loaded = pickle.loads(new_data)
+                    data_loaded = pickle.loads(scalar_state_pickled)
                     self.performance_stats.duration(
                         "pickle_loads", monotonic() - pickle_start
                     )
             else:
                 (
-                    new_data_returned,
+                    new_scalar_state_returned,
                     last_latest_state_version,
                     data_loaded,
-                    data_uuid,
+                    scalar_state_uuid,
                 ) = self.registers.acquisition.exposed_return_latest_state(
                     last_latest_state_version
                 )
             self.performance_stats.duration(
                 "return_latest_state", monotonic() - return_latest_state_start
             )
-            if new_data_returned:
+            if new_scalar_state_returned:
                 self.performance_stats.count("return_latest_state_new")
 
-            if _should_sleep_after_acquisition_poll(
-                new_data_returned,
-                data_uuid,
-                self.data_uuid,
-            ):
-                self.performance_stats.flush_if_due()
-                sleep(GUI_PUBLISH_SLEEP_S)
-                continue
-
-            if not check_plot_data(data_loaded):
-                logger.error("incorrect data received for lock state, ignoring!")
-                continue
-
-            data_loaded = self._merge_kalman_runtime_status(data_loaded)
-            new_data = None
-            if new_data is None:
+            scalar_state_matches_current_settings = (
+                new_scalar_state_returned
+                and scalar_state_uuid == self.data_uuid
+                and isinstance(data_loaded, dict)
+                and check_plot_data(data_loaded)
+            )
+            if scalar_state_matches_current_settings:
+                data_loaded = self._merge_kalman_runtime_status(data_loaded)
                 pickle_start = monotonic()
-                new_data = pickle.dumps(data_loaded)
+                scalar_state_pickled = pickle.dumps(data_loaded)
                 self.performance_stats.duration(
                     "pickle_dumps", monotonic() - pickle_start
                 )
-            self.parameters.to_plot.value = new_data
-            self.performance_stats.count("to_plot_updates")
+                self.parameters.acquisition_scalar_state.value = scalar_state_pickled
+                self.performance_stats.count("scalar_state_updates")
 
-            now = monotonic()
-            if (
-                now - last_stats_and_history_update
-                >= STATS_AND_HISTORY_UPDATE_INTERVAL_S
-            ):
-                last_stats_and_history_update = now
-                if SIGNAL_STATS_ENABLED:
-                    self.parameters.signal_stats.value = _build_signal_stats(
-                        data_loaded
-                    )
-                    self.performance_stats.count("signal_stats_updates")
+                now = monotonic()
+                if (
+                    now - last_stats_and_history_update
+                    >= STATS_AND_HISTORY_UPDATE_INTERVAL_S
+                ):
+                    last_stats_and_history_update = now
+                    if SIGNAL_STATS_ENABLED:
+                        self.parameters.signal_stats.value = _build_signal_stats(
+                            data_loaded
+                        )
+                        self.performance_stats.count("signal_stats_updates")
             self.performance_stats.flush_if_due()
             sleep(GUI_PUBLISH_SLEEP_S)
 
@@ -469,6 +542,7 @@ class RedPitayaControlService(BaseService, LinienControlService):
                 device=self.registers,
                 kalman_params=kalman_params,
                 loop_interval_s=loop_interval,
+                runtime_recording_output_dir=(KALMAN_RUNTIME_RECORD_OUTPUT_DIR),
             )
             self.tracker_service.daemon = True
             self.tracker_service.start()
@@ -486,21 +560,31 @@ class RedPitayaControlService(BaseService, LinienControlService):
         if self.tracker_service is None:
             return
 
-        if self.tracker_service.is_alive():
+        tracker = self.tracker_service
+        if tracker.is_alive():
             logger.info("正在停止 TPFC Kalman Tracker Service...")
-            self.tracker_service.stop()
-            self.tracker_service.join()
+            tracker.stop()
+            tracker.join()
             logger.info("TPFC Kalman Tracker Service 已停止。")
 
+        self._last_kalman_recording_status = tracker.get_runtime_recording_status()
         self.tracker_service = None
-
 
     def _task_running(self):
         return self.parameters.task.value is not None
 
     def exposed_write_registers(self) -> None:
         """Sync the parameters with the FPGA registers."""
+        write_started = monotonic()
         self.registers.write_registers()
+        elapsed = monotonic() - write_started
+        if elapsed >= CONNECTION_PERF_SLOW_RPC_LOG_THRESHOLD_S:
+            logger.warning(
+                "CONN_PERF server write_registers_slow elapsed_s=%.3f",
+                elapsed,
+            )
+        else:
+            logger.info("CONN_PERF server write_registers elapsed_s=%.3f", elapsed)
 
     def exposed_start_psd_acquisition(self):
         if not self._task_running():
@@ -522,6 +606,20 @@ class RedPitayaControlService(BaseService, LinienControlService):
         """Explicitly stop the TPFC Kalman tracker thread."""
         self._stop_tpfc_tracker()
 
+    def exposed_get_kalman_runtime_recording_status(self) -> dict[str, Any]:
+        """Return the current or most recently completed CSV recording status."""
+
+        tracker = self.tracker_service
+        if tracker is not None:
+            return tracker.get_runtime_recording_status()
+        return dict(
+            getattr(
+                self,
+                "_last_kalman_recording_status",
+                _empty_kalman_runtime_recording_status(),
+            )
+        )
+
     def exposed_start_amplitude_ab_recording(
         self,
     ) -> dict[str, str | bool | float | None]:
@@ -538,6 +636,18 @@ class RedPitayaControlService(BaseService, LinienControlService):
         return (
             self.registers.acquisition.exposed_get_amplitude_ab_recording_status()
         )
+
+    def exposed_get_scope_acquisition_status(self) -> dict[str, Any]:
+        return self.registers.acquisition.exposed_get_scope_acquisition_status()
+
+    def exposed_capture_contiguous_scope(self) -> bytes:
+        was_paused = bool(self.parameters.pause_acquisition.value)
+        self.exposed_pause_acquisition()
+        try:
+            return self.registers.acquisition.exposed_capture_contiguous_scope()
+        finally:
+            if not was_paused:
+                self.exposed_continue_acquisition()
 
     def exposed_start_power_ab_recording(
         self,
@@ -618,12 +728,34 @@ class FakeRedPitayaControlService(BaseService, LinienControlService):
             def gen():
                 return np.array([randint(-max_, max_) for _ in range(N_POINTS)])
 
+            error_signal = gen().astype(np.int16)
+            amplitude_signal_a = np.abs(gen()).astype(np.float64)
+            amplitude_signal_b = np.abs(gen()).astype(np.float64)
             self.parameters.to_plot.value = pickle.dumps(
                 {
-                    "error_signal_1": gen(),
-                    "error_signal_1_quadrature": gen(),
-                    "error_signal_2": gen(),
-                    "error_signal_2_quadrature": gen(),
+                    "error_signal": error_signal,
+                    "amplitude_signal_a": amplitude_signal_a,
+                    "amplitude_signal_b": amplitude_signal_b,
+                    "auxiliary_signal": np.zeros(N_POINTS, dtype=np.int16),
+                    "frame_metadata": {
+                        "frame_type": "display",
+                        "sequence": 0,
+                        "point_count": N_POINTS,
+                        "decimation": DECIMATION,
+                        "sample_interval_s": DECIMATION / SCOPE_CLOCK_HZ,
+                        "trigger_source": "fake",
+                        "timestamp_utc": None,
+                        "error_fractional_bits": (
+                            ERROR_SIGNAL_Q10_FRACTIONAL_BITS
+                        ),
+                    },
+                }
+            )
+            self.parameters.acquisition_scalar_state.value = pickle.dumps(
+                {
+                    "error_signal": int(np.mean(error_signal)),
+                    "amplitude_signal_a": float(np.mean(amplitude_signal_a)),
+                    "amplitude_signal_b": float(np.mean(amplitude_signal_b)),
                 }
             )
             sleep(0.001)
@@ -645,6 +777,36 @@ class FakeRedPitayaControlService(BaseService, LinienControlService):
         self,
     ) -> dict[str, str | bool | float | None]:
         return {"running": False, "path": None, "rate_hz": None}
+
+    def exposed_get_kalman_runtime_recording_status(self) -> dict[str, Any]:
+        return _empty_kalman_runtime_recording_status()
+
+    def exposed_get_scope_acquisition_status(self) -> dict[str, Any]:
+        return {
+            "state": "fake",
+            "healthy": True,
+            "consecutive_failures": 0,
+            "last_error": None,
+        }
+
+    def exposed_capture_contiguous_scope(self) -> bytes:
+        point_count = 81920
+        sample_interval_s = DECIMATION / SCOPE_CLOCK_HZ
+        frame = {
+            "amplitude_signal_a": np.zeros(point_count),
+            "amplitude_signal_b": np.zeros(point_count),
+            "error_signal": np.zeros(point_count, dtype=np.int16),
+            "auxiliary_signal": np.zeros(point_count, dtype=np.int16),
+            "frame_metadata": {
+                "frame_type": "contiguous_capture",
+                "point_count": point_count,
+                "decimation": DECIMATION,
+                "sample_interval_s": sample_interval_s,
+                "continuity_verified": True,
+                "trigger_source": "fake",
+            },
+        }
+        return pickle.dumps(frame, protocol=pickle.HIGHEST_PROTOCOL)
 
     def exposed_start_power_ab_recording(
         self,

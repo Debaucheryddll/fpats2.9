@@ -90,23 +90,35 @@ class SpyTimingCalibration:
             reason="valid",
         )
 
+    def time_to_error(self, time_offset_fs):
+        return -float(time_offset_fs) / self.profile.time_limit_fs
+
+
+class SpyRuntimeRecorder:
+    def __init__(self):
+        self.rows = []
+
+    def record(self, row):
+        self.rows.append(row)
+        return True
+
 
 def make_kalman_params():
     return {
         "dt": 0.01,
-        "process_noise_std_t": 0.003,
-        "process_noise_std_f": 0.05,
-        "process_noise_std_drift": 0.3,
-        "base_measurement_noise_std": 1e-2,
-        "fade_measurement_noise_std": 0.3,
+        "process_noise_std_t": 0.05,
+        "process_noise_std_f": 5.0,
+        "process_noise_std_drift": 50.0,
+        "base_measurement_noise_std": 1.2,
+        "fade_measurement_noise_std": 36.0,
         "power_threshold": 1.0,
         "initial_state": [0.0, 0.0, 0.0],
-        "initial_covariance_diag": [0.0004, 0.04, 1.0],
+        "initial_covariance_diag": [4.0, 25.0, 2500.0],
     }
 
 
 class TPFCTrackerCalibrationObserverTest(unittest.TestCase):
-    def test_observer_does_not_replace_normalized_kalman_input(self):
+    def test_calibrated_time_replaces_normalized_kalman_input(self):
         registers = FakeTrackerRegisters(
             normalized_error=0.25,
             amplitude=4.0,
@@ -131,10 +143,10 @@ class TPFCTrackerCalibrationObserverTest(unittest.TestCase):
         self.assertAlmostEqual(normalized_error, 0.25, delta=0.001)
         self.assertAlmostEqual(
             update.call_args.args[0],
-            normalized_error,
+            42.0,
             places=12,
         )
-        self.assertNotEqual(update.call_args.args[0], 42.0)
+        self.assertNotEqual(update.call_args.args[0], normalized_error)
         self.assertEqual(len(registers.targets), 1)
 
         snapshot = tracker.get_latest_calibration_snapshot()
@@ -245,7 +257,7 @@ class TPFCTrackerCalibrationObserverTest(unittest.TestCase):
         predict.assert_not_called()
         fade_hold.assert_called_once()
         update.assert_not_called()
-        self.assertAlmostEqual(tracker.kf.x[0, 0], 0.005, places=12)
+        self.assertAlmostEqual(tracker.kf.x[0, 0], 0.1, places=12)
         self.assertAlmostEqual(tracker.kf.x[1, 0], 9.5, places=12)
         self.assertAlmostEqual(tracker.kf.x[2, 0], 800.0, places=12)
 
@@ -306,7 +318,7 @@ class TPFCTrackerCalibrationObserverTest(unittest.TestCase):
 
         snapshot = tracker._observe_timing_calibration(
             normalized_error=0.0,
-            received_amplitude=0.999,
+            received_amplitude=tracker.hard_amplitude_threshold - 0.001,
         )
         diagnostics = tracker.get_calibration_diagnostics()
 
@@ -371,6 +383,80 @@ class TPFCTrackerCalibrationObserverTest(unittest.TestCase):
         self.assertTrue(np.isfinite(diagnostics.estimated_time_offset_fs))
         self.assertTrue(np.isfinite(diagnostics.time_uncertainty_fs))
         self.assertGreaterEqual(diagnostics.time_uncertainty_fs, 0.0)
+
+    def test_runtime_record_row_uses_values_from_the_same_kalman_cycle(self):
+        registers = FakeTrackerRegisters(
+            normalized_error=0.25,
+            amplitude=4.0,
+        )
+        calibration = SpyTimingCalibration(valid=True)
+        tracker = TPFCTrackerService(
+            device=registers,
+            kalman_params=make_kalman_params(),
+            timing_calibration=calibration,
+        )
+        tracker._initialized_from_fpga = True
+        recorder = SpyRuntimeRecorder()
+        tracker._runtime_recorder = recorder
+
+        tracker.process_tracking_step()
+
+        self.assertEqual(len(recorder.rows), 1)
+        row = recorder.rows[0]
+        self.assertAlmostEqual(row["error_e"], 0.25, delta=0.001)
+        self.assertAlmostEqual(row["amplitude_ab_counts"], 4.0, delta=0.001)
+        self.assertEqual(row["kalman_input_dt_fs"], 42.0)
+        self.assertTrue(np.isfinite(row["kalman_estimated_dt_fs"]))
+        self.assertGreaterEqual(row["kalman_uncertainty_fs"], 0.0)
+        self.assertEqual(row["measurement_mode"], "normal")
+        self.assertTrue(row["observation_valid"])
+        self.assertEqual(row["observation_reason"], "usable")
+        self.assertTrue(row["timestamp_utc"].endswith("Z"))
+
+    def test_rejected_initial_observation_is_still_recorded(self):
+        tracker = TPFCTrackerService(
+            device=FakeTrackerRegisters(
+                normalized_error=0.9,
+                amplitude=4.0,
+            ),
+            kalman_params=make_kalman_params(),
+            timing_calibration=SpyTimingCalibration(valid=False),
+        )
+        recorder = SpyRuntimeRecorder()
+        tracker._runtime_recorder = recorder
+
+        tracker.process_tracking_step()
+
+        self.assertFalse(tracker._initialized_from_fpga)
+        self.assertEqual(len(recorder.rows), 1)
+        self.assertFalse(recorder.rows[0]["observation_valid"])
+        self.assertEqual(recorder.rows[0]["observation_reason"], "out_of_range")
+
+    def test_fpga_targets_keep_time_integer_and_pid_error_q10(self):
+        registers = FakeTrackerRegisters(
+            normalized_error=0.25,
+            amplitude=4.0,
+        )
+        calibration = SpyTimingCalibration(valid=True)
+        tracker = TPFCTrackerService(
+            device=registers,
+            kalman_params=make_kalman_params(),
+            loop_interval_s=0.01,
+            timing_calibration=calibration,
+        )
+        tracker._initialized_from_fpga = True
+
+        tracker.process_tracking_step()
+
+        raw_x, raw_pid_e, raw_uncertainty, _raw_threshold = registers.targets[-1]
+        signed_x_fs = FixedPointConverter.fixed_to_signed_int(raw_x, FP_WIDTH)
+        pid_error = FixedPointConverter.fixed_to_float(raw_pid_e, FP_WIDTH, FP_FRAC_BITS)
+
+        self.assertLess(abs(signed_x_fs), 100)
+        self.assertNotEqual(raw_x, FixedPointConverter.float_to_fixed(42.0, FP_WIDTH, FP_FRAC_BITS))
+        self.assertAlmostEqual(pid_error, calibration.time_to_error(signed_x_fs), delta=0.05)
+        self.assertGreaterEqual(raw_uncertainty, 0)
+        self.assertLess(raw_uncertainty, 100)
 
     def test_non_finite_amplitude_is_counted_and_snapshot_is_immutable(self):
         tracker = TPFCTrackerService(

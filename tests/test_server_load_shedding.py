@@ -25,6 +25,8 @@ class FakeAppDirs:
 fake_appdirs.AppDirs = FakeAppDirs
 sys.modules.setdefault("appdirs", fake_appdirs)
 
+from linien_common.common import DISPLAY_FRAME_POINTS
+
 fake_rpyc = types.ModuleType("rpyc")
 fake_rpyc.Service = object
 fake_rpyc.connect = lambda *_args, **_kwargs: None
@@ -112,10 +114,29 @@ class FakePerformanceStats:
         return False
 
 
+def make_display_frame_payload():
+    return pickle.dumps(
+        {
+            "error_signal": [0] * DISPLAY_FRAME_POINTS,
+            "amplitude_signal_a": [1.0] * DISPLAY_FRAME_POINTS,
+            "amplitude_signal_b": [2.0] * DISPLAY_FRAME_POINTS,
+            "auxiliary_signal": [0] * DISPLAY_FRAME_POINTS,
+            "frame_metadata": {
+                "frame_type": "display",
+                "point_count": DISPLAY_FRAME_POINTS,
+                "decimation": 8,
+                "sample_interval_s": 8 / 125_000_000,
+                "error_fractional_bits": 10,
+            },
+        }
+    )
+
+
 class FakeLatestStateAcquisition:
     def __init__(self, state, uuid):
         self.state = state
         self.uuid = uuid
+        self.frame_payload = make_display_frame_payload()
         self.return_latest_state_calls = 0
         self.return_data_calls = 0
 
@@ -125,21 +146,26 @@ class FakeLatestStateAcquisition:
             return True, 1, self.state, self.uuid
         return False, 1, None, self.uuid
 
-    def exposed_return_data(self, _last_hash):
+    def exposed_return_data(self, last_hash):
         self.return_data_calls += 1
-        raise AssertionError("normal GUI publishing should use latest_state")
+        if last_hash is None:
+            return True, 123.0, False, self.frame_payload, self.uuid
+        return False, None, None, None, None
 
 
 class FakeRawAcquisition:
     def __init__(self, payload, uuid):
         self.payload = payload
         self.uuid = uuid
+        self.state = {"error_signal": 12, "amplitude_signal": 3.5}
         self.return_latest_state_calls = 0
         self.return_data_calls = 0
 
-    def exposed_return_latest_state(self, _last_version):
+    def exposed_return_latest_state(self, last_version):
         self.return_latest_state_calls += 1
-        raise AssertionError("raw publishing should keep using return_data")
+        if last_version == 0:
+            return True, 1, self.state, self.uuid
+        return False, 1, None, self.uuid
 
     def exposed_return_data(self, last_hash):
         self.return_data_calls += 1
@@ -152,8 +178,10 @@ class FakePickledLatestStateAcquisition:
     def __init__(self, state, uuid):
         self.payload = pickle.dumps(state)
         self.uuid = uuid
+        self.frame_payload = make_display_frame_payload()
         self.return_latest_state_pickled_calls = 0
         self.return_latest_state_calls = 0
+        self.return_data_calls = 0
 
     def exposed_return_latest_state_pickled(self, last_version):
         self.return_latest_state_pickled_calls += 1
@@ -165,10 +193,17 @@ class FakePickledLatestStateAcquisition:
         self.return_latest_state_calls += 1
         raise AssertionError("server should prefer the pickled latest_state API")
 
+    def exposed_return_data(self, last_hash):
+        self.return_data_calls += 1
+        if last_hash is None:
+            return True, 123.0, False, self.frame_payload, self.uuid
+        return False, None, None, None, None
+
 
 class FakeKalmanTracker:
-    def __init__(self, diagnostics):
+    def __init__(self, diagnostics, recording_status=None):
         self.diagnostics = diagnostics
+        self.recording_status = recording_status
         self.kf = SimpleNamespace(measurement_mode="normal")
 
     def is_alive(self):
@@ -176,6 +211,9 @@ class FakeKalmanTracker:
 
     def get_kalman_runtime_diagnostics(self):
         return self.diagnostics
+
+    def get_runtime_recording_status(self):
+        return self.recording_status
 
 
 KALMAN_STOPPED_STATUS = {
@@ -204,6 +242,7 @@ def make_one_iteration_service(fake_acquisition, raw_enabled=False):
         acquisition_raw_enabled=SimpleNamespace(value=raw_enabled),
         acquisition_raw_data=SimpleNamespace(value=None),
         to_plot=SimpleNamespace(value=None),
+        acquisition_scalar_state=SimpleNamespace(value=None),
         signal_stats=SimpleNamespace(value=None),
         control_signal_history=SimpleNamespace(value={"times": [], "values": []}),
         monitor_signal_history=SimpleNamespace(value={"times": [], "values": []}),
@@ -213,6 +252,35 @@ def make_one_iteration_service(fake_acquisition, raw_enabled=False):
 
 
 class ServerLoadSheddingTest(unittest.TestCase):
+    def test_kalman_recording_status_reports_active_and_last_session(self):
+        active_status = {
+            "active": True,
+            "path": "/data/testdata/kalman_runtime_active.csv",
+            "enqueued_rows": 12,
+            "written_rows": 10,
+            "dropped_rows": 0,
+            "queued_rows": 2,
+            "last_error": None,
+        }
+        service = object.__new__(RedPitayaControlService)
+        service.tracker_service = FakeKalmanTracker(
+            diagnostics=None,
+            recording_status=active_status,
+        )
+
+        self.assertEqual(
+            service.exposed_get_kalman_runtime_recording_status(),
+            active_status,
+        )
+
+        completed_status = dict(active_status, active=False, queued_rows=0)
+        service.tracker_service = None
+        service._last_kalman_recording_status = completed_status
+        self.assertEqual(
+            service.exposed_get_kalman_runtime_recording_status(),
+            completed_status,
+        )
+
     def test_server_sleeps_when_no_acquisition_data_is_available(self):
         self.assertTrue(
             _should_sleep_after_acquisition_poll(
@@ -252,7 +320,7 @@ class ServerLoadSheddingTest(unittest.TestCase):
         self.assertFalse(hasattr(acquisition, "MAX_POWER_SAMPLES"))
         self.assertFalse(hasattr(acquisition, "_append_power_sample"))
 
-    def test_normal_gui_publishing_uses_latest_state(self):
+    def test_normal_gui_publishes_scope_frame_and_separate_scalar_state(self):
         state = {
             "error_signal": 12,
             "amplitude_signal": 3.5,
@@ -276,9 +344,13 @@ class ServerLoadSheddingTest(unittest.TestCase):
             server_module.sleep = original_sleep
 
         self.assertEqual(fake_acquisition.return_latest_state_calls, 1)
-        self.assertEqual(fake_acquisition.return_data_calls, 0)
+        self.assertEqual(fake_acquisition.return_data_calls, 1)
         self.assertEqual(
-            pickle.loads(service.parameters.to_plot.value),
+            service.parameters.to_plot.value,
+            fake_acquisition.frame_payload,
+        )
+        self.assertEqual(
+            pickle.loads(service.parameters.acquisition_scalar_state.value),
             with_kalman_stopped_status(state),
         )
         self.assertIsNone(service.parameters.signal_stats.value)
@@ -314,12 +386,10 @@ class ServerLoadSheddingTest(unittest.TestCase):
 
         self.assertEqual(fake_acquisition.return_latest_state_pickled_calls, 1)
         self.assertEqual(fake_acquisition.return_latest_state_calls, 0)
-        self.assertNotEqual(
-            service.parameters.to_plot.value,
-            fake_acquisition.payload,
-        )
+        self.assertEqual(fake_acquisition.return_data_calls, 1)
+        self.assertEqual(service.parameters.to_plot.value, fake_acquisition.frame_payload)
         self.assertEqual(
-            pickle.loads(service.parameters.to_plot.value),
+            pickle.loads(service.parameters.acquisition_scalar_state.value),
             with_kalman_stopped_status(state),
         )
 
@@ -344,7 +414,7 @@ class ServerLoadSheddingTest(unittest.TestCase):
             server_module.sleep = original_sleep
 
         self.assertEqual(
-            pickle.loads(service.parameters.to_plot.value),
+            pickle.loads(service.parameters.acquisition_scalar_state.value),
             with_kalman_stopped_status(state),
         )
         self.assertIsNone(service.parameters.signal_stats.value)
@@ -374,15 +444,22 @@ class ServerLoadSheddingTest(unittest.TestCase):
         finally:
             server_module.sleep = original_sleep
 
-        published = pickle.loads(service.parameters.to_plot.value)
+        published = pickle.loads(
+            service.parameters.acquisition_scalar_state.value
+        )
         self.assertTrue(published["kalman_running"])
         self.assertEqual(published["kalman_measurement_mode"], "normal")
         self.assertEqual(published["kalman_input_time_offset_fs"], -3.25)
         self.assertEqual(published["kalman_estimated_time_offset_fs"], -2.5)
         self.assertEqual(published["kalman_time_uncertainty_fs"], 0.75)
 
-    def test_raw_gui_publishing_keeps_legacy_return_data_path(self):
-        raw_payload = pickle.dumps((1, 2, 3))
+    def test_raw_publishing_also_keeps_low_speed_state_live(self):
+        raw_payload = pickle.dumps(
+            {
+                "error_signal_q10": [0],
+                "frame_metadata": {"frame_type": "raw_psd"},
+            }
+        )
         fake_acquisition = FakeRawAcquisition(raw_payload, uuid=456.0)
         service = make_one_iteration_service(fake_acquisition, raw_enabled=True)
         stop_event = Event()
@@ -397,9 +474,14 @@ class ServerLoadSheddingTest(unittest.TestCase):
         finally:
             server_module.sleep = original_sleep
 
-        self.assertEqual(fake_acquisition.return_latest_state_calls, 0)
+        self.assertEqual(fake_acquisition.return_latest_state_calls, 1)
         self.assertEqual(fake_acquisition.return_data_calls, 1)
         self.assertEqual(service.parameters.acquisition_raw_data.value, raw_payload)
+        self.assertIsNone(service.parameters.to_plot.value)
+        published_state = pickle.loads(
+            service.parameters.acquisition_scalar_state.value
+        )
+        self.assertEqual(published_state["error_signal"], 12)
 
 
 if __name__ == "__main__":
